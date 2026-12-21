@@ -26,6 +26,11 @@ const bytes = await readFile(path.join(root, 'package.zip'));
 const zip = await JSZip.loadAsync(bytes, { checkCRC32: true });
 const files = Object.values(zip.files).filter(file => !file.dir).map(file => file.name).sort();
 assert.deepEqual(files, [...PACKAGE_FILES].sort(), 'Only explicitly allowed release files may be packaged');
+const installer = await readFile(path.join(root, 'scripts', 'install.ps1'), 'utf8');
+const installFiles = installer.match(/^\$files = @\((.*)\)\r?$/m)?.[1];
+assert.ok(installFiles, 'Expected the PowerShell installer file list');
+assert.deepEqual([...installFiles.matchAll(/'([^']+)'/g)].map(match => match[1]).sort(), files,
+  'The PowerShell installer must copy exactly the same files as package.zip');
 for (const name of Object.values(manifest.readme)) assert.ok(files.includes(name), `Declared README is packaged: ${name}`);
 for (const [field, limit] of [['icon', 64 * 1024], ['preview', 512 * 1024]]) {
   const name = manifest[field];
@@ -40,7 +45,9 @@ for (const name of files) {
   assert.deepEqual(data, await readFile(path.join(root, 'dist', name)), `Archive matches built file: ${name}`);
   if (!name.endsWith('.png')) {
     const text = data.toString('utf8');
-    assert.ok(!/C:[\\/]Users[\\/]hz[\\/]|E:[\\/]笔记|(?:43\.167\.193\.85|192\.168\.110\.39)/.test(text), `Personal machine data found in ${name}`);
+    const localPath = /(?:\b[A-Z]:[\\/]|\/(?:Users|home)\/[^/]+\/)/i;
+    const ipv4 = /(?:^|[^\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])/;
+    assert.ok(!localPath.test(text) && !ipv4.test(text), `Unexpected local path or literal IP address in ${name}`);
   }
 }
 const sha256 = createHash('sha256').update(bytes).digest('hex');

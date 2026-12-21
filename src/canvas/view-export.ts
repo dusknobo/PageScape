@@ -17,11 +17,29 @@ async function dataUrl(url: string, signal: AbortSignal): Promise<string> {
 /** Rasterize the real, styled card DOM; an unreadable image fails visibly instead of disappearing. */
 export async function canvasPng(scene: CanvasScene, world: HTMLElement, signal: AbortSignal): Promise<Blob> {
   const box = bounds(canvasVisibility(scene).nodes); if (!box) throw new Error('画布为空，没有可导出的节点');
-  if (world.querySelector('iframe')) throw new Error('网页内容受浏览器跨域限制，无法完整导出。请先关闭卡片的网页预览，再导出带地址的卡片');
   await document.fonts.ready;
-  const clone = world.cloneNode(true) as HTMLElement;
-  const originals: Element[] = [world, ...world.querySelectorAll('*')];
-  const copies: Element[] = [clone, ...clone.querySelectorAll('*')];
+  // Never clone a guest or its partition. Export a static address for each link,
+  // including off-screen cards, without navigating or interrupting the live page.
+  const links = new Map(scene.nodes.filter(item => item.kind === 'link').map(item => [item.id, item.url]));
+  const originals: Element[] = [], copies: Element[] = [];
+  const addresses = new Map<Element, string>();
+  function copyTree(source: Element): Element {
+    if (source.matches('iframe,webview')) throw new Error('无法导出网页卡片以外的嵌入页面');
+    const target = source.cloneNode(false) as Element;
+    originals.push(source); copies.push(target);
+    if (source.matches('.scv-node-link > .scv-media-preview')) {
+      const address = links.get(source.parentElement!.dataset.scvNodeId || '');
+      if (!address) throw new Error('网页卡片已变化，请重新导出');
+      addresses.set(target, address);
+    } else {
+      for (const child of source.childNodes) {
+        if (child instanceof Element && child.matches('.scv-pdf-pager,.scv-pdf-preview ~ .scv-pdf-failure')) continue;
+        target.append(child instanceof Element ? copyTree(child) : child.cloneNode(true));
+      }
+    }
+    return target;
+  }
+  const clone = copyTree(world) as HTMLElement;
   for (let index = 0; index < originals.length; index++) {
     const source = originals[index]; const target = copies[index]; const computed = getComputedStyle(source);
     for (const name of [...source.attributes].map(attribute => attribute.name)) if (/^on/i.test(name) || (name === 'id' && !(source instanceof SVGElement)) || name === 'contenteditable') target.removeAttribute(name);
@@ -42,6 +60,10 @@ export async function canvasPng(scene: CanvasScene, world: HTMLElement, signal: 
       for (const match of urls) inlined = inlined.replace(match[0], `url("${await dataUrl(match[1], signal)}")`);
       style.backgroundImage = inlined;
     }
+  }
+  for (const [target, address] of addresses) {
+    target.textContent = address;
+    Object.assign((target as HTMLElement).style, { padding: '12px', overflowWrap: 'anywhere', whiteSpace: 'normal' });
   }
   clone.querySelectorAll('.scv-node-port,.scv-node-resize,.scv-editor-close,.scv-edge-handle,.scv-node-tools').forEach(element => element.remove());
   for (const video of clone.querySelectorAll('video')) {

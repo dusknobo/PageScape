@@ -27,8 +27,8 @@ export function renderNoteMarkdown(text: string, target: HTMLElement, render: Ca
       const section = document.createElement('div'); target.append(section);
       releases.push(render({ dom: source.innerHTML, eof: true }, section, true));
     }
-    if (!children.length) target.textContent = text || '双击编辑便签';
-  } catch { target.textContent = text || '双击编辑便签'; }
+    if (!children.length) target.textContent = text;
+  } catch { target.textContent = text; }
   return () => { releases.forEach(release => release()); target.replaceChildren(); };
 }
 export function downloadBlob(blob: Blob, name: string): void {

@@ -1,3 +1,4 @@
+import { getFrontend, openTab } from 'siyuan';
 import { SiyuanApi } from '../api';
 import { PreviewCache } from '../cache';
 import { createPreviewRenderer, isPreviewEmpty } from '../preview';
@@ -10,6 +11,7 @@ import { mountCanvasDocumentEditor } from './document-editor';
 import type { CanvasDocumentEditor } from './document-editor';
 import { createDocumentFromText, textDocumentTitle } from './document-actions';
 import { uploadCanvasMedia } from './media';
+import { pickCanvasImages } from './image-picker';
 import { importJsonCanvas } from './json-canvas';
 import { canvasPreviewKey, resolveCanvasDocumentTarget } from './document-target';
 import { canvasRequest } from './document-api';
@@ -57,6 +59,7 @@ export class CanvasController implements CanvasSession {
   private previewTask?: Promise<void>;
   private lifetime = new AbortController();
   private sceneLifetime = new AbortController();
+  private choosingImages = false;
   private mediaTask?: Promise<void>;
   private importTask?: Promise<void>;
   private nodeTasks = new Set<string>();
@@ -72,6 +75,7 @@ export class CanvasController implements CanvasSession {
     private store: CanvasStore,
   ) {
     activeWriters.add(this.writerId);
+    const app = host.app;
     this.view = createCanvasView({
       element,
       inline: host.inline,
@@ -79,6 +83,8 @@ export class CanvasController implements CanvasSession {
       onOpenCanvas: host.inline && host.openCanvas ? () => { void this.openStandalone(); } : undefined,
       onChange: scene => this.change(scene),
       onOpenDocument: host.openDocument,
+      onOpenPdf: app ? async (path, page) => { await openTab({ app, pdf: { path, page } }); } : undefined,
+      nativeWebPreview: ['desktop', 'desktop-window'].includes(getFrontend()),
       onAddDocument: () => { void this.addFromPicker(); },
       onImportChildren: () => { void this.importChildren(); },
       onChooseBoard: id => { void this.switchBoard(id); },
@@ -100,6 +106,7 @@ export class CanvasController implements CanvasSession {
       onReferences: host.showReferences,
       onMigrateLegacy: host.migrateLegacy ? () => { void this.migrateLegacy(); } : undefined,
       onImportCanvas: file => { void this.importCanvas(file); },
+      onAddExistingImages: () => { void this.addExistingImages(); },
       onAddMedia: (files, point, replaceNodeId) => { void this.addMedia(files, point, replaceNodeId); },
       onEditDocument: (id, target) => this.editDocument(id, target),
       onConvertText: id => { void this.convertText(id); },
@@ -617,6 +624,28 @@ export class CanvasController implements CanvasSession {
     try { await task; } finally { if (this.importTask === task) this.importTask = undefined; }
   }
 
+  private async addExistingImages(): Promise<void> {
+    if (!this.scene || !this.canMutateScene() || this.choosingImages) return;
+    const { id } = this.scene;
+    const generation = this.generation;
+    const signal = AbortSignal.any([this.lifetime.signal, this.sceneLifetime.signal]);
+    this.choosingImages = true;
+    try {
+      const images = await pickCanvasImages(this.element, signal);
+      if (!images?.length || !this.scene || !this.sameBoard(id, generation) || !this.canMutateScene()) return;
+      if (this.scene.nodes.length + images.length > 2000) { this.view.setStatus('添加后会超过 2000 个节点，请分画布管理', 'error'); return; }
+      const point = this.view.getCenter();
+      const nodes: FileNode[] = images.map((image, index) => ({
+        id: newCanvasId(), kind: 'file', ...image, color: 'neutral',
+        x: point.x + index % 3 * 350 - 160, y: point.y + Math.floor(index / 3) * 280 - 120, width: 320, height: 250,
+      }));
+      const next = normalizeScene({ ...this.scene, nodes: [...this.scene.nodes, ...nodes] });
+      this.change(next); this.view.setScene(this.scene!);
+    } catch (error) {
+      if (this.sameBoard(id, generation) && !signal.aborted) this.view.setStatus(`无法添加思源图片：${explain(error)}`, 'error');
+    } finally { this.choosingImages = false; }
+  }
+
   async addMedia(files: File[], point = this.view.getCenter(), replaceNodeId?: string): Promise<void> {
     if (!this.scene || !this.canMutateScene()) return;
     if (this.mediaTask) { this.view.setStatus('正在上传媒体，请稍候'); return; }
@@ -645,7 +674,7 @@ export class CanvasController implements CanvasSession {
         const nodes: FileNode[] = uploaded.map((file, index) => ({
           id: newCanvasId(), kind: 'file', ...file, color: 'neutral',
           x: point.x + index % 3 * 350 - 160, y: point.y + Math.floor(index / 3) * 280 - 120,
-          width: file.mediaType === 'video' ? 400 : 320, height: file.mediaType === 'audio' ? 140 : 250,
+          width: file.mediaType === 'video' ? 400 : 320, height: file.mediaType === 'audio' ? 140 : file.mediaType === 'pdf' ? 360 : 250,
         }));
         const next = normalizeScene({ ...this.scene, nodes: [...this.scene.nodes, ...nodes] });
         this.change(next); this.view.setScene(this.scene!);
@@ -703,6 +732,7 @@ export class CanvasController implements CanvasSession {
       if (original.kind === 'file' && (current.kind !== 'file' || current.file !== original.file || current.unresolved !== original.unresolved)) return;
       const replacement: DocNode = { id: current.id, kind: 'doc', docId: doc.id, title: doc.title,
         x: current.x, y: current.y, width: current.width, height: current.height, color: current.color,
+        ...(current.tags?.length ? { tags: [...current.tags] } : {}),
         ...(current.groupId ? { groupId: current.groupId } : {}), ...(current.jsonCanvas ? { jsonCanvas: current.jsonCanvas } : {}) };
       this.change(normalizeScene({ ...this.scene, nodes: this.scene.nodes.map(node => node.id === nodeId ? replacement : node) }));
       this.view.setScene(this.scene!); this.loadVisible();

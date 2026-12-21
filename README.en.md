@@ -21,9 +21,20 @@ PageScape is a SiYuan plugin for live child-document previews and editable, docu
 - **Templates:** built-in study, paper-reading and module templates; save custom templates as native SiYuan canvas documents.
 - **Document-backed storage:** automatic saving, save-copy, conflict protection, JSON Canvas import/export and PNG export.
 
-## Install
+## What's new in 0.8.0
 
-Version **0.7.0**. Minimum SiYuan version: **3.8.3**. Tested with **3.8.8**, primarily on desktop and desktop browsers. Marketplace listing is being requested; use Releases to install while the application is under review.
+- **PDF navigation** – Hover over a multi-page PDF and use the arrows. With the preview focused, press Left, Right, Page Up or Page Down. Click the preview to open the displayed page in SiYuan. PNG exports retain that page. Reopening the board resets the preview to page one.
+- **Reuse images** – Choose “选择思源已有图片” under More tools to find existing images by filename and reference up to 20 at once without uploading them again.
+- **Titles and tags** – Right-click a note or attachment to customize, hide or restore its title. Hidden custom titles remain searchable. Type labels and custom tags appear below the title. These changes stay on the canvas and leave source notes and attachments unchanged.
+- **Web previews** – Visible web cards automatically visit their URLs, including links imported from `.canvas` files. The local desktop app uses an isolated temporary session. Browsers use a sandboxed iframe subject to embedding rules. Site login and verification requirements still apply. Right-click a header to reload the page or open it externally.
+
+Check web links before sharing a PNG. The image includes the full URL, which may contain private query parameters, along with the title and tags.
+
+## Install or update
+
+Requires SiYuan **3.8.3** or later. Search for **PageScape** under Settings → Marketplace → Plugins. Users of 0.7.0 can update directly. For manual upgrades, save your boards and disable the plugin before replacing its files.
+
+### Manual installation
 
 1. Download `package.zip` from the [latest release](https://github.com/dusknobo/PageScape/releases/latest).
 2. Extract it into `<workspace>/data/plugins/PageScape/` (case-sensitive).

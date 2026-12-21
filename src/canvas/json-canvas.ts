@@ -64,6 +64,13 @@ function fileReference(value: unknown): { file: string; unresolved?: true } {
   if (/^https?:\/\//i.test(value) || /^\/?assets\//.test(value)) return { file: validateCanvasFile(value) };
   return { file: validateUnresolvedCanvasFile(value), unresolved: true };
 }
+function cardTitleExtension(ext: Record<string, unknown>, known: string[]) {
+  known.push('displayTitle', 'titleHidden');
+  return {
+    ...(ext.displayTitle === undefined ? {} : { displayTitle: ext.displayTitle as string }),
+    ...(ext.titleHidden === undefined ? {} : { titleHidden: ext.titleHidden as boolean }),
+  };
+}
 function text(value: unknown, label: string, fallback = ''): string {
   if (value === undefined) return fallback;
   if (typeof value !== 'string') throw new Error(`${label}必须是文字`);
@@ -97,15 +104,15 @@ export function importJsonCanvas(value: string | unknown, options: JsonCanvasImp
     const item = record(value, 'JSON Canvas 节点'); const ext = optionalExtension(item);
     if (!['text', 'file', 'link', 'group'].includes(String(item.type))) throw new Error(`不支持的 JSON Canvas 节点类型：${String(item.type)}`);
     if (ext.kind !== undefined && ext.kind !== item.type && !(item.type === 'file' && ext.kind === 'doc')) throw new Error('思源节点类型扩展与 JSON Canvas 节点类型不一致');
-    const knownExtension = ['version', 'kind', 'groupId', ...(ext.color === 'blue' && item.color === '#5489CC' ? ['color'] : [])];
+    const knownExtension = ['version', 'kind', 'groupId', 'tags', ...(ext.color === 'blue' && item.color === '#5489CC' ? ['color'] : [])];
     if (!['id', 'x', 'y', 'width', 'height'].every(key => item[key] !== undefined)) throw new Error('JSON Canvas 节点缺少 ID 或几何信息');
-    const base = { id: item.id as string, x: item.x as number, y: item.y as number, width: item.width as number, height: item.height as number, color: fromColor(item.color, ext), ...(ext.groupId === undefined ? {} : { groupId: ext.groupId as string }) };
+    const base = { id: item.id as string, x: item.x as number, y: item.y as number, width: item.width as number, height: item.height as number, color: fromColor(item.color, ext), ...(ext.groupId === undefined ? {} : { groupId: ext.groupId as string }), ...(ext.tags === undefined ? {} : { tags: ext.tags as string[] }) };
     if (ext.kind !== undefined || ext.groupId !== undefined) explicitMembership.add(base.id);
     const known = [...STANDARD_NODE];
     let node: CanvasNode;
     if (item.type === 'text') {
       if (typeof item.text !== 'string') throw new Error('JSON Canvas 文字节点缺少 text');
-      known.push('text'); node = { ...base, kind: 'text', text: item.text };
+      known.push('text'); node = { ...base, kind: 'text', text: item.text, ...cardTitleExtension(ext, knownExtension) };
     } else if (item.type === 'file') {
       known.push('file', 'subpath');
       const docId = typeof item.file === 'string' ? DOC.exec(item.file)?.[1] : undefined;
@@ -118,7 +125,7 @@ export function importJsonCanvas(value: string | unknown, options: JsonCanvasImp
         knownExtension.push('name', 'mediaType', 'unresolved');
         if (ext.unresolved !== undefined && typeof ext.unresolved !== 'boolean') throw new Error('文件资源状态扩展必须是布尔值');
         const reference = fileReference(item.file);
-        node = { ...base, kind: 'file', ...reference,
+        node = { ...base, kind: 'file', ...reference, ...cardTitleExtension(ext, knownExtension),
           ...(item.subpath === undefined ? {} : { subpath: item.subpath as string }),
           ...(ext.name === undefined ? {} : { name: ext.name as string }),
           ...(ext.mediaType === undefined ? {} : { mediaType: ext.mediaType as 'image' | 'pdf' | 'audio' | 'video' | 'file' }),
@@ -182,6 +189,7 @@ export function exportJsonCanvas(value: CanvasScene): JsonCanvasDocument {
       ...(color === undefined ? {} : { color }),
     };
     const ext: Record<string, unknown> = { version: 1, kind: node.kind, ...(node.groupId === undefined ? {} : { groupId: node.groupId }), ...(node.color === 'blue' ? { color: 'blue' } : {}) };
+    if (node.tags?.length) ext.tags = [...node.tags];
     if (node.kind === 'doc') { base.file = `siyuan://blocks/${node.docId}`; ext.docId = node.docId; ext.title = node.title; if (node.subpath !== undefined) base.subpath = node.subpath; if (node.followedFrom !== undefined) ext.followedFrom = node.followedFrom; if (node.detached !== undefined) ext.detached = node.detached; }
     else if (node.kind === 'text') base.text = node.text;
     else if (node.kind === 'file') {
@@ -194,6 +202,10 @@ export function exportJsonCanvas(value: CanvasScene): JsonCanvasDocument {
       base.label = node.title; if (node.background !== undefined) base.background = node.background;
       if (node.collapsed !== undefined) ext.collapsed = node.collapsed;
       if (node.backgroundStyle !== undefined) base.backgroundStyle = node.backgroundStyle;
+    }
+    if (node.kind === 'text' || node.kind === 'file') {
+      if (node.displayTitle !== undefined) ext.displayTitle = node.displayTitle;
+      if (node.titleHidden !== undefined) ext.titleHidden = node.titleHidden;
     }
     base[EXT] = metadata(node.jsonCanvas, ext); return base;
   });

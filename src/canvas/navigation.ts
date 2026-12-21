@@ -2,6 +2,7 @@ import type { CanvasNode, CanvasScene, Point } from './types';
 
 const NS = 'http://www.w3.org/2000/svg';
 const nodeLabel = (node: CanvasNode) => node.kind === 'text' ? node.text : node.kind === 'file' ? node.name || node.file : node.kind === 'link' ? node.title || node.url : node.title;
+const displayLabel = (node: CanvasNode) => (node.kind === 'text' || node.kind === 'file') && !node.titleHidden && node.displayTitle ? node.displayTitle : nodeLabel(node);
 export function createCanvasNavigation(root: HTMLElement, stage: HTMLElement, options: {
   focus: (id: string) => void; center: (point: Point, commit: boolean) => void; text: (id: string) => string;
 }) {
@@ -24,11 +25,12 @@ export function createCanvasNavigation(root: HTMLElement, stage: HTMLElement, op
   const renderResults = () => {
     const query = input.value.trim().toLocaleLowerCase(); results.replaceChildren();
     if (!scene || !query) { results.hidden = true; matches = []; return; }
-    matches = scene.nodes.filter(node => `${nodeLabel(node)} ${node.kind === 'doc' ? node.docId : ''} ${options.text(node.id)}`.toLocaleLowerCase().includes(query)).slice(0, 60);
+    // Hiding a title changes presentation, not the saved text available to search.
+    matches = scene.nodes.filter(node => `${node.kind === 'text' || node.kind === 'file' ? node.displayTitle || '' : ''} ${(node.tags || []).map(tag => '#' + tag).join(' ')} ${nodeLabel(node)} ${node.kind === 'doc' ? node.docId : node.kind === 'link' ? node.url : node.kind === 'file' ? node.file : ''} ${options.text(node.id)}`.toLocaleLowerCase().includes(query)).slice(0, 60);
     selected = Math.min(selected, Math.max(0, matches.length - 1));
     for (const [index, node] of matches.entries()) {
       const button = doc.createElement('button'); button.type = 'button'; button.className = 'scv-search-result'; button.setAttribute('role', 'listitem');
-      button.textContent = nodeLabel(node).replace(/\s+/g, ' ').slice(0, 100) || '未命名卡片'; button.dataset.active = String(index === selected);
+      button.textContent = displayLabel(node).replace(/\s+/g, ' ').slice(0, 100) || '未命名卡片'; button.dataset.active = String(index === selected);
       button.addEventListener('click', () => { options.focus(node.id); results.hidden = true; stage.focus({ preventScroll: true }); }, { once: true }); results.append(button);
     }
     if (!matches.length) { const message = doc.createElement('span'); message.textContent = '没有匹配卡片'; results.append(message); }

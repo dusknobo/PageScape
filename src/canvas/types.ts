@@ -13,12 +13,14 @@ export interface BaseNode extends Point {
   width: number;
   height: number;
   color: NodeColor;
+  tags?: string[];
   groupId?: string;
   jsonCanvas?: Record<string, unknown>;
 }
 export interface DocNode extends BaseNode { kind: 'doc'; docId: string; title: string; subpath?: string; followedFrom?: string; detached?: boolean }
-export interface TextNode extends BaseNode { kind: 'text'; text: string }
-export interface FileNode extends BaseNode { kind: 'file'; file: string; subpath?: string; name?: string; mediaType?: 'image' | 'pdf' | 'audio' | 'video' | 'file'; unresolved?: boolean }
+export interface CardTitlePresentation { displayTitle?: string; titleHidden?: boolean }
+export interface TextNode extends BaseNode, CardTitlePresentation { kind: 'text'; text: string }
+export interface FileNode extends BaseNode, CardTitlePresentation { kind: 'file'; file: string; subpath?: string; name?: string; mediaType?: 'image' | 'pdf' | 'audio' | 'video' | 'file'; unresolved?: boolean }
 export interface LinkNode extends BaseNode { kind: 'link'; url: string; title?: string }
 export interface GroupNode extends BaseNode { kind: 'group'; title: string; background?: string; backgroundStyle?: 'cover' | 'ratio' | 'repeat'; collapsed?: boolean }
 export type CanvasNode = DocNode | TextNode | GroupNode | FileNode | LinkNode;
@@ -54,6 +56,8 @@ export interface CanvasViewOptions {
   onOpenCanvas?: () => void;
   onChange: (scene: CanvasScene) => void;
   onOpenDocument: (id: string) => void;
+  onOpenPdf?: (path: string, page?: number) => Promise<void>;
+  nativeWebPreview?: boolean;
   onAddDocument: () => void;
   onImportChildren: () => void;
   onChooseBoard: (id: string) => void;
@@ -69,6 +73,7 @@ export interface CanvasViewOptions {
   onReferences?: (id: string) => void;
   onMigrateLegacy?: () => void;
   onImportCanvas?: (file: File) => void;
+  onAddExistingImages?: () => void;
   onAddMedia?: (files: File[], point?: Point, replaceNodeId?: string) => void;
   onEditDocument?: (id: string, target: HTMLElement) => (() => void);
   onConvertText?: (nodeId: string) => void;

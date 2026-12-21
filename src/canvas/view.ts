@@ -7,12 +7,15 @@ import { downloadBlob, renderNoteMarkdown, safeCanvasUrl } from './view-content'
 import { canvasPng } from './view-export';
 import { canvasVisibility, layoutTree } from './scene-features';
 import { createCanvasNavigation } from './navigation';
+import { mountPdfCardPreview } from './pdf-preview';
+import { parseCardTags } from './card-tags';
+import { canAutoPreview, mountWebCard } from './web-preview';
 
 const COLORS: NodeColor[] = ['neutral', 'red', 'blue', 'green', 'orange', 'yellow', 'cyan', 'purple'];
 const COLOR_NAMES = ['默认', '红色', '蓝色', '绿色', '橙色', '黄色', '青色', '紫色'];
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const DOCUMENT_ID = /^\d{14}-[a-z0-9]{7}$/;
-type NodeView = { element: HTMLElement; title: HTMLElement; preview?: HTMLElement; reading?: HTMLElement; text?: HTMLTextAreaElement; signature?: string; cleanup?: () => void; markdownCleanup?: () => void; editorCleanup?: () => void; editor?: HTMLElement; textSignature?: string };
+type NodeView = { element: HTMLElement; title: HTMLElement; preview?: HTMLElement; kindLabel: HTMLElement; tags: HTMLElement; reading?: HTMLElement; text?: HTMLTextAreaElement; signature?: string; mediaLifetime?: AbortController; repairMedia?: HTMLButtonElement; externalUrl?: string; openPdf?: () => void; preparePdf?: () => Promise<void>; cleanup?: () => void; markdownCleanup?: () => void; editorCleanup?: () => void; editor?: HTMLElement; textSignature?: string };
 type Gesture = {
   type: 'pan' | 'drag' | 'resize' | 'marquee' | 'connect' | 'reconnect'; pointer: number; start: Point; before: CanvasScene;
   ids?: Set<string>; nodeId?: string; positions?: Map<string, { x: number; y: number }>; selected?: Set<string>;
@@ -91,7 +94,7 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
   const templates = btn('模板'); templates.disabled = !options.onTemplates;
   const references = btn('引用位置', '查看所选文档或当前画布的反向引用'); references.disabled = !options.onReferences;
   const more = btn('更多工具'); more.setAttribute('aria-expanded', 'false');
-  const addLink = btn('添加网页'); const addMedia = btn('添加附件'); const importFile = btn('导入 .canvas'); const exportFile = btn('导出 .canvas'); const exportPng = btn('导出 PNG');
+  const addLink = btn('添加网页'); const addMedia = btn('添加附件'); const addExistingImages = btn('选择思源已有图片'); const importFile = btn('导入 .canvas'); const exportFile = btn('导出 .canvas'); const exportPng = btn('导出 PNG');
   const mediaInput = el('input', 'scv-file-input'); mediaInput.type = 'file'; mediaInput.multiple = true; mediaInput.hidden = true;
   let pendingMediaReplace: string | undefined;
   const chooseMedia = (replaceNodeId?: string) => { pendingMediaReplace = replaceNodeId; mediaInput.multiple = !replaceNodeId; mediaInput.click(); };
@@ -114,7 +117,7 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
   const customColor = el('input', 'scv-custom-color'); customColor.type = 'color'; customColor.setAttribute('aria-label', '自定义节点或连线颜色'); palette.append(customColor);
   actionRow.append(addDoc, addNote, connect, group, undo, redo, remove, templates, references, more);
   const advanced = el('div', 'scv-toolbar-row scv-advanced-tools');
-  advanced.append(importChildren, followChildren, stopFollowing, addLink, addMedia, marqueeMode, palette, layout, settings, boardRename, migrateLegacy, reload, saveCopy, refresh, importFile, exportFile, exportPng, mediaInput, canvasInput);
+  advanced.append(importChildren, followChildren, stopFollowing, addLink, addMedia, addExistingImages, marqueeMode, palette, layout, settings, boardRename, migrateLegacy, reload, saveCopy, refresh, importFile, exportFile, exportPng, mediaInput, canvasInput);
   const setAdvanced = (expanded: boolean, remember = false) => {
     advanced.hidden = !expanded; more.textContent = expanded ? '收起工具' : '更多工具'; more.setAttribute('aria-expanded', String(expanded));
     if (remember) try { localStorage.setItem('scc-toolbar-expanded', String(expanded)); } catch { /* Optional view preference. */ }
@@ -255,13 +258,17 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
     for (const color of colorButtons) color.disabled = readOnly() || selected.size === 0 && !selectedEdge;
     customColor.disabled = readOnly() || selected.size === 0 && !selectedEdge;
     layout.disabled = readOnly() || !scene || (selected.size < 2 && scene.nodes.length < 2);
-    for (const button of [addDoc, importChildren, followChildren, stopFollowing, addNote, addLink, addMedia, connect, boardRename]) button.disabled = !scene || readOnly();
+    for (const button of [addDoc, importChildren, followChildren, stopFollowing, addNote, addLink, addMedia, addExistingImages, connect, boardRename]) button.disabled = !scene || readOnly();
     fitSelected.disabled = !selected.size;
-    for (const view of nodeViews.values()) if (view.text) view.text.readOnly = readOnly();
+    for (const view of nodeViews.values()) {
+      if (view.text) view.text.readOnly = readOnly();
+      if (view.repairMedia) view.repairMedia.disabled = readOnly();
+    }
     for (const [id, view] of nodeViews) view.element.classList.toggle('scv-connection-source', id === connectFrom);
     positionEdges();
   }
   function release(view: NodeView): void {
+    view.mediaLifetime?.abort();
     for (const cleanup of [view.cleanup, view.markdownCleanup, view.editorCleanup]) try { cleanup?.(); } catch { /* Release other renderers too. */ }
     view.cleanup = undefined; view.markdownCleanup = undefined; view.editorCleanup = undefined;
   }
@@ -272,15 +279,40 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
     const signature = payload?.error ? `error:${payload.error}` : payload?.preview ? `preview:${payload.preview.eof}:${payload.preview.dom}` : 'loading';
     if (view.signature === signature) return;
     view.signature = signature; view.cleanup?.(); view.cleanup = undefined; view.preview.replaceChildren();
+    view.preview.setAttribute('aria-busy', String(!payload?.error && !payload?.preview));
     if (payload?.error) {
       view.preview.append(el('p', 'scv-preview-message scv-preview-error', `文档暂不可用：${payload.error}`));
     } else if (payload?.preview) {
-      if (!payload.preview.dom.trim()) view.preview.append(el('p', 'scv-preview-message', '暂无内容'));
-      else {
+      if (payload.preview.dom.trim()) {
         try { view.cleanup = options.renderPreview(payload.preview, view.preview, true); }
         catch { view.preview.replaceChildren(el('p', 'scv-preview-message scv-preview-error', '预览暂不可用，请刷新后重试')); }
       }
-    } else view.preview.append(el('p', 'scv-preview-message', '正在读取文档…'));
+    }
+  }
+  function cardKindLabel(item: CanvasNode): string {
+    switch (item.kind) {
+      case 'doc': return '文档';
+      case 'text': return '便签';
+      case 'group': return '分组';
+      case 'link': return '网页';
+      case 'file':
+        if (item.mediaType === 'image' || (!item.mediaType && /\.(?:png|jpe?g|gif|webp|svg|avif)(?:[?#]|$)/i.test(item.file))) return '图片';
+        if (item.mediaType === 'pdf' || /\.pdf(?:[?#]|$)/i.test(item.file)) return 'PDF';
+        return item.mediaType === 'audio' ? '音频' : item.mediaType === 'video' ? '视频' : '附件';
+    }
+  }
+  function updateCardTitle(view: NodeView, item: CanvasNode): void {
+    const kind = cardKindLabel(item);
+    view.kindLabel.textContent = '#' + kind;
+    const tags = (item.tags || []).map(tag => el('span', 'scv-node-tag', '#' + tag));
+    view.tags.replaceChildren(...tags);
+    view.tags.hidden = tags.length === 0;
+    if (item.kind !== 'text' && item.kind !== 'file') return;
+    const fallback = item.kind === 'text' ? '便签' : item.name || item.file.split('/').pop() || '附件';
+    const title = item.titleHidden ? '' : item.displayTitle || fallback;
+    view.title.textContent = title;
+    view.title.hidden = item.titleHidden === true;
+    view.element.setAttribute('aria-label', title && title !== kind ? kind + '卡片：' + title : kind + '卡片');
   }
   function createNode(item: CanvasNode): NodeView {
     const card = el('article', `scv-node scv-node-${item.kind}`); card.dataset.scvNodeId = item.id;
@@ -288,8 +320,14 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
     const icon = el('span', 'scv-node-icon', item.kind === 'doc' ? '▤' : item.kind === 'group' ? '▱' : item.kind === 'file' ? '▧' : item.kind === 'link' ? '↗' : '✎');
     icon.setAttribute('aria-hidden', 'true');
     const title = el('span', 'scv-node-title', item.kind === 'text' ? '便签' : item.kind === 'file' ? item.name || item.file.split('/').pop() : item.title || (item.kind === 'link' ? item.url : '分组'));
-    head.append(icon, title); head.title = item.kind === 'doc' ? '拖动移动 · 双击标题打开原文档' : '拖动移动'; card.append(head);
-    const view: NodeView = { element: card, title };
+    const heading = el('div', 'scv-node-heading');
+    const labels = el('div', 'scv-node-labels'); labels.setAttribute('aria-label', '卡片标签');
+    const kindLabel = el('span', 'scv-node-kind');
+    const tags = el('span', 'scv-node-custom-tags');
+    labels.append(kindLabel, tags); heading.append(title, labels);
+    head.append(icon, heading); head.title = item.kind === 'doc' ? '拖动移动 · 双击标题打开原文档' : item.kind === 'link' ? '拖动移动 · 右键重新加载或在外部打开' : '拖动移动'; card.append(head);
+    const view: NodeView = { element: card, title, kindLabel, tags };
+    updateCardTitle(view, item);
     if (item.kind === 'doc') { view.preview = el('div', 'scv-node-preview'); card.append(view.preview); }
     if (item.kind === 'doc') { const badge = el('span', 'scv-follow-badge', '已移出子页'); badge.hidden = !item.detached; badge.title = '原卡片和连线保留；此文档已不在跟随父文档的直接子页列表中'; head.append(badge); }
     if (item.kind === 'group') {
@@ -337,7 +375,7 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
         release(view); view.element.remove(); nodeViews.delete(item.id); view = undefined;
       }
       if (!view) { view = createNode(item); nodeViews.set(item.id, view); world.append(view.element); }
-      positionNode(view, item);
+      positionNode(view, item); updateCardTitle(view, item);
       view.element.hidden = visibility.representative.get(item.id)?.id !== item.id;
       if (item.kind === 'doc') { const badge = view.element.querySelector<HTMLElement>('.scv-follow-badge'); if (badge) badge.hidden = !item.detached; }
       if (item.kind === 'doc') { view.element.dataset.docId = item.docId; updatePreview(view, item); }
@@ -385,29 +423,109 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
     try { view.editorCleanup = options.onEditDocument(item.id, editor); }
     catch (error) { finishDocumentEditors(); setStatus(error instanceof Error ? error.message : '无法打开原生编辑器', 'error'); }
   }
+  function resourceLink(url: string, label: string): HTMLAnchorElement {
+    const link = el('a', 'scv-resource-link');
+    link.href = url; link.target = '_blank'; link.rel = 'noopener noreferrer';
+    link.setAttribute('aria-label', label); link.title = label; link.draggable = false;
+    return link;
+  }
   function renderMedia(view: NodeView, item: Extract<CanvasNode, { kind: 'file' | 'link' }>): void {
-    const signature = JSON.stringify(item); if (!view.preview || signature === view.signature) return;
-    view.signature = signature; view.preview.replaceChildren();
-    const raw = item.kind === 'file' ? item.file : item.url; const url = item.kind === 'file' && item.unresolved ? undefined : safeCanvasUrl(raw, item.kind === 'link');
-    view.title.textContent = item.kind === 'file' ? item.name || raw.split('/').pop() || '附件' : item.title || (url ? new URL(url).hostname : '网页');
-    if (!url) { view.preview.append(el('p', 'scv-preview-message', item.kind === 'file' ? `资源待导入：${raw}` : `链接不可用：${raw}`)); return; }
-    const link = el('a', 'scv-resource-link', item.kind === 'file' ? '打开附件' : '在外部打开'); link.href = url; link.target = '_blank'; link.rel = 'noopener noreferrer';
-    const address = el('p', 'scv-resource-address', raw);
-    if (item.kind === 'file') {
-      const media = item.mediaType || (/\.(png|jpe?g|gif|webp|svg|avif)(?:[?#]|$)/i.test(raw) ? 'image' : /\.(mp4|webm|mov)(?:[?#]|$)/i.test(raw) ? 'video' : /\.(mp3|wav|ogg|m4a)(?:[?#]|$)/i.test(raw) ? 'audio' : 'file');
-      if (media === 'image') { const image = el('img', 'scv-media-image'); image.src = url; image.alt = item.name || raw; image.draggable = false; image.addEventListener('error', () => { image.replaceWith(el('p', 'scv-preview-error', '图片暂时无法加载，请打开附件检查')); }, { signal: lifetime.signal }); view.preview.append(image); }
-      else if (media === 'video' || media === 'audio') { const player = el(media, 'scv-media-player'); player.src = url; player.controls = true; player.preload = 'metadata'; view.preview.append(player); }
-      else view.preview.append(el('p', 'scv-preview-message', /\.pdf(?:[?#]|$)/i.test(raw) ? 'PDF 文档，点击打开查看' : '附件，点击打开查看'));
-    } else {
-      const preview = btn('网页预览'); preview.setAttribute('aria-pressed', 'false');
-      preview.addEventListener('click', () => {
-        const existing = view.preview!.querySelector('iframe'); if (existing) { existing.remove(); preview.setAttribute('aria-pressed', 'false'); return; }
-        if (new URL(url).origin === location.origin) { setStatus('为保护笔记，当前思源地址只支持在外部打开，不在画布嵌入', 'error'); return; }
-        const frame = el('iframe', 'scv-web-frame'); frame.src = url; frame.title = item.title || url; frame.sandbox.add('allow-scripts', 'allow-forms'); frame.referrerPolicy = 'no-referrer';
-        view.preview!.append(frame); preview.setAttribute('aria-pressed', 'true');
-      }, { signal: lifetime.signal }); view.preview.append(preview, el('p', 'scv-preview-message', '部分站点禁止嵌入；可随时在外部打开。'));
+    const target = view.preview;
+    if (!target) return;
+    const raw = item.kind === 'file' ? item.file : item.url;
+    const url = item.kind === 'file' && item.unresolved ? undefined : safeCanvasUrl(raw, item.kind === 'link');
+    if (item.kind === 'link') view.title.textContent = item.title || (url ? new URL(url).hostname : '网页');
+    // Dragging, resizing or changing a label must not restart the media.
+    const signature = JSON.stringify(item.kind === 'file'
+      ? [item.kind, item.file, item.name, item.mediaType, item.unresolved]
+      : [item.kind, item.url]);
+    if (signature === view.signature) return;
+    view.signature = signature; view.mediaLifetime?.abort(); view.mediaLifetime = new AbortController();
+    const { signal } = view.mediaLifetime;
+    view.repairMedia = undefined; view.externalUrl = undefined; view.openPdf = undefined; view.preparePdf = undefined;
+    target.replaceChildren(); target.removeAttribute('aria-busy');
+    if (item.kind === 'link') {
+      if (!url) { target.append(el('p', 'scv-preview-message', '链接不可用')); return; }
+      view.externalUrl = url;
+      mountWebCard(target, url, view.title.textContent || '网页', Boolean(options.nativeWebPreview), signal);
+      return;
     }
-    view.preview.append(address, link);
+    const pdf = item.mediaType === 'pdf' || (!item.mediaType || item.mediaType === 'file') && /\.pdf(?:[?#]|$)/i.test(raw);
+    const relink = () => {
+      if (!options.onAddMedia) return;
+      const button = btn('重新关联附件', '选择对应的附件');
+      button.disabled = readOnly(); view.repairMedia = button;
+      button.addEventListener('click', () => { if (mutable()) chooseMedia(item.id); }, { signal });
+      target.append(button);
+    };
+    if (!url) {
+      target.append(el('p', 'scv-preview-message', '附件尚未关联'));
+      if (pdf) relink();
+      return;
+    }
+    const media = item.mediaType || (/\.(png|jpe?g|gif|webp|svg|avif)(?:[?#]|$)/i.test(raw) ? 'image' : /\.(mp4|webm|mov)(?:[?#]|$)/i.test(raw) ? 'video' : /\.(mp3|wav|ogg|m4a)(?:[?#]|$)/i.test(raw) ? 'audio' : 'file');
+    if (pdf && url.startsWith('/assets/')) {
+      target.setAttribute('aria-busy', 'true');
+      let preview: ReturnType<typeof mountPdfCardPreview> | undefined;
+      const check = async () => {
+        let state: 'available' | 'missing' | 'unknown' = 'unknown';
+        try {
+          // Some SiYuan versions do not support HEAD on /assets/.
+          const response = await fetch(url, {
+            headers: { Range: 'bytes=0-0' }, credentials: 'same-origin', mode: 'same-origin',
+            redirect: 'error', cache: 'no-store', signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
+          });
+          void response.body?.cancel().catch(() => {});
+          if (response.status === 404 || response.status === 410) state = 'missing';
+          else if (response.ok && !/^text\/html\b/i.test(response.headers.get('content-type') || '')) state = 'available';
+        } catch { /* A denied probe is not proof that the attachment is missing. */ }
+        if (signal.aborted || disposed) return;
+        target.setAttribute('aria-busy', 'false');
+        if (state === 'missing') {
+          target.append(el('p', 'scv-preview-message', '找不到 PDF 附件'));
+          relink(); return;
+        }
+        view.externalUrl = url;
+        const open = () => {
+          const page = preview?.page();
+          if (!options.onOpenPdf) { resourceLink(page ? url.split('#')[0] + '#page=' + page : url, '打开附件').click(); return; }
+          void options.onOpenPdf(url.slice(1).split(/[?#]/, 1)[0], page).catch(() => {
+            if (!signal.aborted) setStatus('无法打开思源 PDF 页签，请右键标题在外部打开。', 'error');
+          });
+        };
+        view.openPdf = open;
+        if (state === 'available') {
+          const thumbnail = el('div', 'scv-pdf-holder'); target.append(thumbnail);
+          preview = mountPdfCardPreview(thumbnail, url, signal, open);
+        } else {
+          const retryOpen = btn('暂时无法确认附件，点击打开');
+          retryOpen.addEventListener('click', open, { signal }); target.append(retryOpen);
+        }
+      };
+      const ready = check();
+      view.preparePdf = async () => {
+        await ready;
+        signal.throwIfAborted();
+        await preview?.prepareExport();
+      };
+      return;
+    }
+    view.externalUrl = url;
+    if (media === 'video' || media === 'audio') {
+      const player = el(media, 'scv-media-player'); player.src = url; player.controls = true; player.preload = 'metadata';
+      target.append(player); return;
+    }
+    const link = resourceLink(url, '打开附件');
+    if (media === 'image') {
+      const image = el('img', 'scv-media-image');
+      image.alt = item.titleHidden ? '图片' : item.displayTitle || item.name || '图片'; image.draggable = false;
+      image.addEventListener('error', () => { link.replaceChildren(el('span', 'scv-preview-error', '图片暂时无法加载')); }, { signal });
+      image.src = url; link.append(image);
+    } else {
+      const icon = svg('svg', { viewBox: '0 0 24 24', width: '36', height: '36', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.5', 'stroke-linejoin': 'round', 'aria-hidden': 'true' });
+      icon.append(svg('path', { d: 'M5 3h9l5 5v13H5z M14 3v6h5 M9 13h6 M9 17h5' })); link.append(icon);
+    }
+    target.append(link);
   }
   function edgePoints(from: CanvasNode, to: CanvasNode, edge?: CanvasEdge): [Point, Point] {
     if (edge?.fromSide || edge?.toSide) return [portPoint(from, edge.fromSide || nearestSide(from, { x: to.x + to.width / 2, y: to.y + to.height / 2 })), portPoint(to, edge.toSide || nearestSide(to, { x: from.x + from.width / 2, y: from.y + from.height / 2 }))];
@@ -675,8 +793,41 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
         action('分组背景', () => requestText('背景图片地址（assets/或https）', item.background || '', value => { if (value && !safeCanvasUrl(value)) { setStatus('背景地址无效', 'error'); return; } edit(() => { item.background = value || undefined; }); }, 4000));
         for (const [style, label] of [['cover', '背景填充'], ['ratio', '背景等比'], ['repeat', '背景平铺']] as const) action(label, () => edit(() => { item.backgroundStyle = style; }));
       }
+      if (item.kind === 'link' || item.kind === 'file') {
+        const view = nodeViews.get(item.id);
+        const address = view?.externalUrl;
+        if (item.kind === 'link' && view && address && canAutoPreview(address)) action('重新加载网页', () => {
+          view.signature = undefined; renderMedia(view, item);
+        }, false);
+        if (view?.openPdf) action('打开附件', view.openPdf, false);
+        if (address) {
+          const external = resourceLink(address, '在外部打开');
+          external.className = 'scv-button'; external.textContent = '在外部打开'; external.setAttribute('role', 'menuitem');
+          external.addEventListener('click', () => closeMenu?.(), { signal: controller.signal }); menu.append(external);
+        }
+      }
       if (item.kind === 'file') action(item.unresolved ? '导入待关联附件' : '替换附件', () => chooseMedia(item.id));
       if (item.kind === 'file' && item.unresolved && options.onSwapDocument) action('关联思源文档', () => options.onSwapDocument!(item.id));
+      if (item.kind === 'text' || item.kind === 'file') {
+        const updateTitle = (value: string) => edit(() => {
+          const current = node(item.id); if (current?.kind !== 'text' && current?.kind !== 'file') return;
+          if (value) current.displayTitle = value; else delete current.displayTitle;
+          delete current.titleHidden;
+        });
+        action('自定义标题', () => requestText('卡片显示标题（留空恢复默认）', item.displayTitle || '', updateTitle));
+        action(item.titleHidden ? '显示标题' : '隐藏标题', () => edit(() => {
+          const current = node(item.id); if (current?.kind !== 'text' && current?.kind !== 'file') return;
+          if (current.titleHidden) delete current.titleHidden; else current.titleHidden = true;
+        }));
+        if (item.displayTitle) action('恢复默认标题', () => updateTitle(''));
+      }
+      action('编辑标签', () => requestText('卡片标签（空格或逗号分隔，最多 20 个）', (item.tags || []).map(tag => '#' + tag).join(' '), value => {
+        let tags: string[] | undefined;
+        try { tags = parseCardTags(value); }
+        catch (error) { setStatus(error instanceof Error ? error.message : '标签格式无效', 'error'); return; }
+        edit(() => { const current = node(item.id); if (!current) return; if (tags) current.tags = tags; else delete current.tags; });
+      }, 1000));
+      if (item.tags?.length) action('清空标签', () => edit(() => { const current = node(item.id); if (current) delete current.tags; }));
       action('复制所选', copySelection, false); action('复制一份', duplicateSelection); action('分组所选', groupSelection); action('移除所选', removeSelection);
       for (const [kind, label] of layouts.slice(1)) action(label, () => arrange(kind as Arrangement));
     } else {
@@ -684,7 +835,7 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
       action('粘贴画布节点', () => { pasteSelection(clipboard, at); });
     }
     action('适应全部', fitAll, false); if (selected.size) action('适应选择', () => fitNodes(scene!.nodes.filter(item => selected.has(item.id))), false); action('画布设置', settingsDialog, false);
-    root.append(menu); menu.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
+    root.append(menu); menu.querySelector<HTMLElement>('button:not(:disabled),a[href]')?.focus();
     document.addEventListener('pointerdown', e => { if (!(e.target instanceof Node) || !menu.contains(e.target)) closeMenu?.(); }, { capture: true, signal: controller.signal });
     menu.addEventListener('keydown', e => { if (e.key === 'Escape') closeMenu?.(); e.stopPropagation(); }, { signal: controller.signal });
   }
@@ -726,7 +877,7 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
   stage.addEventListener('pointerdown', event => {
     if (!scene || closeDialog || (event.button !== 0 && event.button !== 1)) return;
     const target = event.target instanceof Element ? event.target : null;
-    if (target?.closest('.scv-native-editor,.scv-node-tools,.scv-editor-close,a,video,audio,iframe')) return;
+    if (target?.closest('.scv-native-editor,.scv-node-tools,.scv-editor-close,.scv-pdf-holder button,a,video,audio,iframe,webview')) return;
     closeMenu?.();
     if (target?.closest('.scv-zoom-tools')) return;
     if (event.button === 1 || (space && !editing(event.target))) { stage.focus({ preventScroll: true }); startGesture('pan', event); return; }
@@ -842,7 +993,7 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
   stage.addEventListener('pointercancel', cancelGesture, { signal: lifetime.signal });
   stage.addEventListener('dblclick', event => {
     const target = event.target instanceof Element ? event.target : null;
-    if (target?.closest('.scv-native-editor,a,button,video,audio,iframe')) return;
+    if (target?.closest('.scv-native-editor,a,button,video,audio,iframe,webview')) return;
     const edgeId = target?.closest<SVGElement>('[data-edge-id]')?.dataset.edgeId;
     if (edgeId) {
       const edge = scene?.edges.find(item => item.id === edgeId);
@@ -860,13 +1011,15 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
     if (!scene || closeDialog) return;
     if (event.target instanceof Element && event.target.closest('.scv-native-editor')) return;
     if (options.inline && !event.ctrlKey && !space && !event.shiftKey) return;
-    if (!event.ctrlKey && !space && (event.target instanceof Element && event.target.closest('.scv-node-preview,.scv-note-text,.scv-note-reading'))) return;
+    if (!event.ctrlKey && !space && (event.target instanceof Element && event.target.closest('.scv-node-preview,.scv-note-text,.scv-note-reading,.scv-node-labels,.scv-media-preview'))) return;
     event.preventDefault();
     if (event.ctrlKey || space) zoomAt(scene.viewport.zoom * Math.exp(-event.deltaY * .002), point(event));
     else { scene.viewport.x -= event.deltaX; scene.viewport.y -= event.deltaY; updateViewport(); }
     clearTimeout(wheelTimer); wheelTimer = setTimeout(emit, 180);
   }, { passive: false, signal: lifetime.signal });
   root.addEventListener('keydown', event => {
+    if (event.target instanceof Element && event.target.closest('.scv-pdf-holder button') &&
+        [' ', 'Enter', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown'].includes(event.key)) return;
     if (event.target instanceof Element && event.target.closest('.scv-native-editor')) {
       if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); finishDocumentEditors(); stage.focus({ preventScroll: true }); }
       return;
@@ -966,6 +1119,8 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
   }
   addNote.addEventListener('click', () => { addText(); }, { signal: lifetime.signal });
   addLink.addEventListener('click', () => addWeb(), { signal: lifetime.signal });
+  addExistingImages.hidden = !options.onAddExistingImages;
+  addExistingImages.addEventListener('click', () => { if (mutable() && options.onAddExistingImages) invoke(options.onAddExistingImages); }, { signal: lifetime.signal });
   addMedia.hidden = !options.onAddMedia; importFile.hidden = !options.onImportCanvas;
   addMedia.addEventListener('click', () => { if (mutable()) chooseMedia(); }, { signal: lifetime.signal });
   mediaInput.addEventListener('change', () => { const replacement = pendingMediaReplace; pendingMediaReplace = undefined; if (mutable() && mediaInput.files?.length) options.onAddMedia?.([...mediaInput.files], getCenter(), replacement); mediaInput.value = ''; }, { signal: lifetime.signal });
@@ -975,7 +1130,13 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
   exportFile.addEventListener('click', () => invoke(() => { if (!scene) return; downloadBlob(new Blob([JSON.stringify(exportJsonCanvas(scene), null, 2)], { type: 'application/json' }), `${scene.title}.canvas`); setStatus('已导出 JSON Canvas 文件'); }), { signal: lifetime.signal });
   exportPng.addEventListener('click', () => {
     if (!scene || exportPng.disabled) return; finishNotes(); finishDocumentEditors(); exportPng.disabled = true; setStatus('正在生成完整 PNG…');
-    void canvasPng(clone(scene), world, lifetime.signal).then(blob => { if (!disposed) { downloadBlob(blob, `${scene!.title}.png`); setStatus('PNG 已导出'); } })
+    const snapshot = clone(scene);
+    const hasWebCards = snapshot.nodes.some(item => item.kind === 'link');
+    const pending = [...nodeViews.values()].filter(view => !view.element.hidden && view.preparePdf).map(view => view.preparePdf!());
+    void Promise.all(pending).then(() => {
+      if (disposed || scene?.id !== snapshot.id || graphContent(scene) !== graphContent(snapshot)) throw new Error('画布已变化，请重新导出');
+      return canvasPng(snapshot, world, lifetime.signal);
+    }).then(blob => { if (!disposed) { downloadBlob(blob, `${snapshot.title}.png`); setStatus(hasWebCards ? 'PNG 已导出，网页卡片保留标题和网址' : 'PNG 已导出'); } })
       .catch(error => { if (!disposed) setStatus(error instanceof Error ? error.message : 'PNG 导出失败', 'error'); }).finally(() => { exportPng.disabled = false; });
   }, { signal: lifetime.signal });
   customColor.addEventListener('input', () => recolor(customColor.value as NodeColor), { signal: lifetime.signal });

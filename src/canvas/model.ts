@@ -1,4 +1,5 @@
 import type { CanvasEdge, CanvasNode, CanvasScene, CanvasSettings, NodeColor, NodeEnd, NodeSide } from './types';
+import { normalizeCardTags } from './card-tags';
 
 const SAFE_ID = /^[a-z0-9][a-z0-9_-]{0,127}$/;
 const DOC_ID = /^\d{14}-[a-z0-9]{7}$/;
@@ -167,11 +168,14 @@ export function normalizeScene(value: unknown): CanvasScene {
     nodeIds.add(currentNodeId);
     const width = number(node.width, '卡片宽度', Number.MIN_VALUE, 100_000);
     const height = number(node.height, '卡片高度', Number.MIN_VALUE, 100_000);
+    const tags = normalizeCardTags(node.tags);
+    totalText += tags?.join('').length || 0;
     const base = {
       id: currentNodeId,
       x: number(node.x, '卡片横坐标', -MAX_COORDINATE, MAX_COORDINATE),
       y: number(node.y, '卡片纵坐标', -MAX_COORDINATE, MAX_COORDINATE),
       width, height, color: color(node.color),
+      ...(tags ? {tags} : {}),
       ...(node.groupId === undefined ? {} : {groupId: nodeId(node.groupId, '分组 ID')}),
       ...(node.jsonCanvas === undefined ? {} : {jsonCanvas: extras(node.jsonCanvas)}),
     };
@@ -186,10 +190,16 @@ export function normalizeScene(value: unknown): CanvasScene {
         ...(node.followedFrom === undefined ? {} : {followedFrom: node.followedFrom as string}),
         ...(node.detached === undefined ? {} : {detached: node.detached as boolean})};
     }
+    const cardTitlePresentation = () => {
+      const displayTitle = node.displayTitle === undefined ? undefined : text(node.displayTitle, '卡片显示标题', MAX_TITLE).trim();
+      if (node.titleHidden !== undefined && typeof node.titleHidden !== 'boolean') throw new Error('卡片标题隐藏状态必须是布尔值');
+      totalText += displayTitle?.length || 0;
+      return { ...(displayTitle ? {displayTitle} : {}), ...(node.titleHidden === true ? {titleHidden: true} : {}) };
+    };
     if (node.kind === 'text') {
       const content = text(node.text, '文字卡片', MAX_TEXT);
       totalText += content.length;
-      return {...base, kind: 'text', text: content};
+      return {...base, kind: 'text', text: content, ...cardTitlePresentation()};
     }
     if (node.kind === 'group') {
       if (node.collapsed !== undefined && typeof node.collapsed !== 'boolean') throw new Error('分组折叠状态必须是布尔值');
@@ -208,7 +218,7 @@ export function normalizeScene(value: unknown): CanvasScene {
       const name = node.name === undefined ? undefined : text(node.name, '文件名称', MAX_TITLE);
       if (node.mediaType !== undefined && !['image', 'pdf', 'audio', 'video', 'file'].includes(String(node.mediaType))) throw new Error('文件媒体类型无效');
       totalText += file.length + (name?.length || 0) + (typeof node.subpath === 'string' ? node.subpath.length : 0);
-      return {...base, kind: 'file', file,
+      return {...base, kind: 'file', file, ...cardTitlePresentation(),
         ...(node.subpath === undefined ? {} : {subpath: subpath(node.subpath)}),
         ...(name === undefined ? {} : {name}),
         ...(node.mediaType === undefined ? {} : {mediaType: node.mediaType as 'image' | 'pdf' | 'audio' | 'video' | 'file'}),

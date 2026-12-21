@@ -4,6 +4,7 @@ import { createScene, normalizeScene, validateCanvasFile, validateCanvasUrl } fr
 import { exportJsonCanvas, importJsonCanvas, JSON_CANVAS_EXTENSION as EXT } from '../src/canvas/json-canvas';
 import type { CanvasScene } from '../src/canvas/types';
 import { safeCanvasUrl } from '../src/canvas/view-content';
+import { normalizeCardTags, parseCardTags } from '../src/canvas/card-tags';
 
 const DOC = '20261017120000-abcdefg';
 const geometry = { x: 10, y: -20, width: 300, height: 200 };
@@ -218,4 +219,62 @@ test('model validates extended fields without changing the shape of legacy scene
   invalid({ ...old, edges: [{ ...old.edges[0], fromEnd: 'circle' }] });
   invalid({ ...old, edges: [{ ...old.edges[0], toSide: 'center' }] });
   invalid({ ...old, nodes: [{ id: 'g', kind: 'group', title: 'g', background: 'javascript:alert(1)', ...geometry, color: 'neutral' }] });
+});
+
+test('card display titles round-trip without changing resources, note contents or standard fields', () => {
+  const original = richScene();
+  const note = original.nodes[2];
+  const image = original.nodes[3];
+  assert.ok(note.kind === 'text' && image.kind === 'file');
+  note.displayTitle = '试验记录';
+  image.displayTitle = '网格示意';
+  image.titleHidden = true;
+  const exported = exportJsonCanvas(original);
+  assert.equal(exported.nodes[2].text, '保留便签');
+  assert.equal(exported.nodes[2].label, undefined);
+  assert.equal(exported.nodes[3].file, 'assets/chart.png');
+  assert.deepEqual(exported.nodes[3][EXT], { version: 1, kind: 'file', name: '图表', mediaType: 'image', displayTitle: '网格示意', titleHidden: true });
+  assert.deepEqual(importJsonCanvas(exported).scene.nodes, original.nodes);
+});
+
+test('optional display-title fields normalize to defaults and reject invalid values', () => {
+  const source = { ...textNode(), [EXT]: { displayTitle: '  ', titleHidden: false } };
+  const normalized = importJsonCanvas({ nodes: [source] }).scene.nodes[0];
+  assert.ok(normalized.kind === 'text');
+  assert.equal(normalized.displayTitle, undefined);
+  assert.equal(normalized.titleHidden, undefined);
+  assert.throws(() => importJsonCanvas({ nodes: [{ ...source, [EXT]: { displayTitle: '字'.repeat(301) } }] }), /卡片显示标题/);
+  assert.throws(() => importJsonCanvas({ nodes: [{ ...source, [EXT]: { titleHidden: 'false' } }] }), /必须是布尔值/);
+});
+
+test('custom card tags survive native and JSON Canvas round trips on every node kind', () => {
+  const scene = richScene();
+  for (const node of scene.nodes) node.tags = ['CFD', '论文阅读'];
+  assert.deepEqual(normalizeScene(scene), scene);
+  const exported = exportJsonCanvas(scene);
+  for (const node of exported.nodes) assert.deepEqual(node[EXT]?.tags, ['CFD', '论文阅读']);
+  assert.deepEqual(importJsonCanvas(exported).scene.nodes, scene.nodes);
+  exported.nodes[0][EXT]!.tags = ['changed'];
+  assert.deepEqual(scene.nodes[0].tags, ['CFD', '论文阅读']);
+});
+
+test('tag editing accepts hashtag prefixes and separators without changing resource data', () => {
+  assert.deepEqual(parseCardTags('#CFD, #论文阅读；CFD\n#网格'), ['CFD', '论文阅读', '网格']);
+  assert.equal(parseCardTags(' , ; \n'), undefined);
+  assert.equal(normalizeCardTags([]), undefined);
+  const scene = richScene(); scene.nodes[3].tags = ['#设备', '设备', '图纸'];
+  const normalized = normalizeScene(scene);
+  assert.deepEqual(normalized.nodes[3].tags, ['设备', '图纸']);
+  assert.equal(normalized.nodes[3].kind === 'file' && normalized.nodes[3].file, 'assets/chart.png');
+  assert.equal(normalized.nodes[2].kind === 'text' && normalized.nodes[2].text, '保留便签');
+});
+
+test('invalid tag data fails explicitly and old scenes do not gain empty tag fields', () => {
+  const original = richScene();
+  for (const tags of ['CFD', [1], ['#'], ['with space'], ['a'.repeat(41)], Array.from({length: 21}, (_, i) => 'tag' + i)]) {
+    assert.throws(() => normalizeScene({...original, nodes: [{...original.nodes[0], tags}]}), /标签/);
+  }
+  assert.deepEqual(normalizeScene(original), original);
+  const imported = importJsonCanvas({nodes: [{...textNode(), [EXT]: {tags: []}}]}).scene.nodes[0];
+  assert.equal(Object.hasOwn(imported, 'tags'), false);
 });

@@ -5,7 +5,9 @@ package.zip
 .test-build/
 .qa/
 .test-workspace/
+.test-workspace-*/
 .test-home/
+.test-home-*/
 .runtime/
 coverage/
 *.log

@@ -1,13 +1,13 @@
 {
   "name": "pagescape",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "private": true,
   "type": "module",
   "description": "PageScape for SiYuan: live child-document cards and shared inline Canvas",
   "scripts": {
     "build": "node scripts/build.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "node scripts/test.mjs && node scripts/test-canvas-model.mjs && node scripts/test-canvas-migration.mjs && node scripts/test-canvas-geometry.mjs",
+    "test": "node scripts/test.mjs && node scripts/test-canvas-model.mjs && node scripts/test-canvas-migration.mjs && node scripts/test-canvas-geometry.mjs && node scripts/test-native-web-session.mjs",
     "test:canvas": "node tests/canvas-documents-ui.cjs && node tests/canvas-documents-safety.cjs",
     "test:canvas-documents": "node tests/canvas-documents-ui.cjs",
     "test:canvas-safety": "node tests/canvas-documents-safety.cjs",
@@ -21,7 +21,17 @@
     "test:canvas-features": "node tests/canvas-features-ui.cjs",
     "verify:package": "node scripts/verify-package.mjs",
     "docs:screenshot": "node scripts/demo.mjs",
-    "test:plugin-id": "node tests/plugin-id-migration-ui.cjs"
+    "test:plugin-id": "node tests/plugin-id-migration-ui.cjs",
+    "test:canvas-pdf": "node tests/canvas-pdf-ui.cjs",
+    "test:canvas-pdf-preview": "node tests/canvas-pdf-preview-ui.cjs",
+    "test:canvas-pdf-preview-integration": "node tests/canvas-pdf-preview-integration.cjs",
+    "test:canvas-images": "node tests/canvas-image-picker-ui.cjs",
+    "test:canvas-titles": "node tests/canvas-titles-ui.cjs",
+    "test:canvas-navigation": "node tests/canvas-navigation-ui.cjs",
+    "test:canvas-tags": "node tests/canvas-tags-ui.cjs",
+    "test:canvas-web-preview": "node tests/canvas-web-preview-ui.cjs",
+    "test:canvas-native-webview": "node tests/canvas-native-webview.cjs",
+    "test:native-web-session": "node scripts/test-native-web-session.mjs"
   },
   "devDependencies": {
     "esbuild": "0.28.2",

@@ -1,0 +1,215 @@
+const { chromium } = require('playwright');
+const { build } = require('esbuild');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const assert = require('node:assert/strict');
+
+const root = path.resolve(__dirname, '..');
+const resources = process.env.SIYUAN_TEST_RESOURCES || (process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Programs', 'SiYuan', 'resources'));
+if (!resources) throw new Error('Set SIYUAN_TEST_RESOURCES to the local SiYuan resources directory');
+const pdfRoot = path.join(resources, 'stage/protyle/js/pdf');
+const base = 'http://127.0.0.1:28087';
+function pdfFixture(paddingBytes = 0) {
+  let text = '%PDF-1.4\n'; const offsets = [0];
+  const commands = '1 0 0 rg 20 20 100 60 re f\n0 0 1 rg 160 100 90 90 re f\n';
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Count 3 /Kids [3 0 R 4 0 R 5 0 R] >>',
+    ...[0, 1, 2].map(() => '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 320 240] /Resources << >> /Contents 6 0 R >>'),
+    `<< /Length ${commands.length} >>\nstream\n${commands}endstream`,
+  ];
+  objects.forEach((object, index) => { offsets.push(text.length); text += `${index + 1} 0 obj\n${object}\nendobj\n`; });
+  if (paddingBytes) {
+    offsets.push(text.length);
+    text += `7 0 obj\n<< /Length ${paddingBytes} >>\nstream\n` + ' '.repeat(paddingBytes) + '\nendstream\nendobj\n';
+  }
+  const xref = text.length;
+  text += `xref\n0 ${offsets.length}\n0000000000 65535 f \n` + offsets.slice(1).map(offset => String(offset).padStart(10, '0') + ' 00000 n \n').join('');
+  text += `trailer\n<< /Size ${offsets.length} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(text);
+}
+
+(async () => {
+  const bundle = await build({ entryPoints: [path.join(root, 'src/canvas/pdf-preview.ts')], bundle: true, format: 'iife', globalName: 'PdfCardPreview', write: false, platform: 'browser', target: 'es2022' });
+  const executablePath = process.env.SIYUAN_TEST_CHROMIUM;
+  const browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : { channel: 'msedge' }) });
+  const report = { passed: [], requests: [], errors: [], logs: [] };
+  try {
+    const context = await browser.newContext({ viewport: { width: 1100, height: 800 } });
+    const page = await context.newPage();
+    page.on('pageerror', error => report.errors.push(error.message));
+    page.on('console', entry => report.logs.push(entry.type() + ': ' + entry.text()));
+    page.on('close', () => {});
+    const fixture = pdfFixture(32 * 1024 * 1024);
+    await context.route('**/*', async route => {
+      const url = new URL(route.request().url());
+      if (url.origin !== base) throw new Error('Preview attempted an external request: ' + url.href);
+      if (url.pathname === '/') return route.fulfill({ contentType: 'text/html', body: '<!doctype html><style>.card{width:340px;min-height:260px}.scv-pdf-thumbnail{display:block;max-width:340px;max-height:300px}</style><div id="root"></div>' });
+      if (url.pathname === '/stage/protyle/js/webview-compat.js') return route.fulfill({ contentType: 'application/javascript', body: await fs.readFile(path.join(resources, 'stage/protyle/js/webview-compat.js')) });
+      if (url.pathname.startsWith('/stage/protyle/js/pdf/')) {
+        const relative = decodeURIComponent(url.pathname.slice('/stage/protyle/js/pdf/'.length));
+        const file = path.resolve(pdfRoot, relative);
+        assert.ok(file.startsWith(pdfRoot + path.sep), 'Static resource escaped PDF root');
+        return route.fulfill({ status: 200, contentType: file.endsWith('.mjs') ? 'application/javascript' : 'application/octet-stream', body: await fs.readFile(file) });
+      }
+      if (url.pathname === '/assets/large.pdf') {
+        const range = /^bytes=(\d+)-(\d+)$/.exec(route.request().headers().range || '');
+        assert.ok(range, 'PDF previews must not request an entire document');
+        const begin = +range[1], end = Math.min(+range[2] + 1, fixture.length);
+        report.requests.push({ begin, end, bytes: end - begin });
+        return route.fulfill({ status: 206, headers: { 'Content-Type': 'application/pdf', 'Accept-Ranges': 'bytes', 'Content-Range': `bytes ${begin}-${end - 1}/${fixture.length}` }, body: fixture.subarray(begin, end) });
+      }
+      if (url.pathname === '/assets/broken.pdf') return route.fulfill({ status: 404 });
+      if (url.pathname === '/assets/huge-no-range.pdf') return route.fulfill({ status: 200, headers: { 'Content-Type': 'application/pdf', 'Content-Length': String(32 * 1024 * 1024) }, body: Buffer.alloc(16) });
+      throw new Error('Unexpected request: ' + url.href);
+    });
+    await page.goto(base + '/');
+    await page.addScriptTag({ content: bundle.outputFiles[0].text });
+    await page.evaluate(() => {
+      window.previewAbort = new AbortController();
+      const target = document.createElement('div'); target.id = 'preview'; target.className = 'card';
+      document.getElementById('root').append(target);
+      PdfCardPreview.mountPdfCardPreview(target, '/assets/large.pdf', previewAbort.signal);
+    });
+    const image = page.locator('#preview img');
+    await image.waitFor({ timeout: 25000 });
+    await image.evaluate(image => image.decode());
+    assert.equal(await image.getAttribute('alt'), 'PDF 首页预览');
+    assert.equal(await image.getAttribute('title'), '第 1 页 · 共 3 页');
+    assert.equal((await page.locator('#preview').innerText()).trim(), '', 'The page count belongs in the tooltip, not beneath the PDF');
+    const pixels = await image.evaluate(image => {
+      const canvas = document.createElement('canvas'); canvas.width = image.naturalWidth; canvas.height = image.naturalHeight;
+      const context = canvas.getContext('2d'); context.drawImage(image, 0, 0);
+      const data = context.getImageData(0, 0, canvas.width, canvas.height).data;
+      let red = 0, blue = 0;
+      for (let i = 0; i < data.length; i += 4) { if (data[i] > 200 && data[i + 1] < 50 && data[i + 2] < 50) red++; if (data[i] < 50 && data[i + 1] < 50 && data[i + 2] > 200) blue++; }
+      return { red, blue, width: canvas.width, height: canvas.height };
+    });
+    assert.ok(pixels.red > 500 && pixels.blue > 500, 'First-page content must be rasterized, not an empty image');
+    assert.ok(report.requests.reduce((sum, request) => sum + request.bytes, 0) < 1024 * 1024, 'A large PDF should need only first-page/header/xref ranges');
+    report.passed.push('Real local PDF.js renders the first of three pages from a 32 MB document with bounded range reads');
+    report.pixels = pixels;
+    const previous = page.locator('#preview [aria-label="上一页"]');
+    const next = page.locator('#preview [aria-label="下一页"]');
+    const displayed = async number => {
+      await page.locator('#preview img[data-page="' + number + '"]').waitFor({ timeout: 10000 });
+      assert.equal(await previous.isDisabled(), number === 1);
+      assert.equal(await next.isDisabled(), number === 3);
+      assert.equal(await page.locator('#preview .scv-pdf-position').getAttribute('data-position'), number + ' / 3');
+    };
+    const initialRequests = report.requests.length;
+    await displayed(1);
+    await next.click(); await displayed(2);
+    await next.press('ArrowRight'); await displayed(3);
+    await page.keyboard.press('PageDown'); await displayed(3);
+    await page.keyboard.press('PageUp'); await displayed(2);
+    await page.keyboard.press('ArrowLeft'); await displayed(1);
+    await next.evaluate(button => { button.click(); button.click(); });
+    await displayed(3);
+    assert.equal(report.requests.length, initialRequests, 'Shared ranges should be reused across pages');
+    report.passed.push('Mouse, keyboard, page boundaries, rapid turns and range reuse work on a three-page PDF');
+    // Return to the cached second page, then force a decoder error on the uncached first page.
+    await previous.click(); await displayed(2);
+    await page.evaluate(() => {
+      window.savedWorker = window.Worker;
+      window.Worker = class { constructor() { throw new Error('Worker unavailable'); } };
+    });
+    await previous.click();
+    const retry = page.locator('#preview .scv-pdf-failure button').first();
+    await retry.waitFor({ timeout: 5000 });
+    await displayed(2);
+    await page.evaluate(() => { window.Worker = window.savedWorker; delete window.savedWorker; });
+    await retry.click(); await displayed(1);
+    assert.equal(await retry.count(), 0);
+    report.passed.push('A failed turn keeps the last page visible and retry renders the intended page');
+    await page.evaluate(() => {
+      const target = document.createElement('div'); target.id = 'offscreen'; target.className = 'card'; target.style.marginTop = '3000px';
+      document.getElementById('root').append(target);
+      window.offscreenAbort = new AbortController(); PdfCardPreview.mountPdfCardPreview(target, '/assets/broken.pdf', offscreenAbort.signal);
+    });
+    assert.equal(await page.locator('#offscreen img').count(), 0);
+    await page.evaluate(() => offscreenAbort.abort());
+    report.passed.push('An offscreen card stays lazy and may be cancelled without reading the PDF');
+    const offscreenExport = await page.evaluate(async () => {
+      const target = document.getElementById('offscreen');
+      const controller = new AbortController();
+      const preview = PdfCardPreview.mountPdfCardPreview(target, '/assets/large.pdf', controller.signal);
+      const before = target.childElementCount;
+      await preview.prepareExport();
+      const rendered = target.querySelector('img')?.naturalWidth;
+      controller.abort();
+      return { before, rendered, page: preview.page() };
+    });
+    assert.deepEqual(offscreenExport, {before: 0, rendered: pixels.width, page: 1});
+    report.passed.push('Export renders the first page of an unvisited offscreen PDF');
+    // Exercise the real canvas UI with a visible page 2 and an offscreen, never viewed page 1.
+    const board = await context.newPage();
+    board.on('pageerror', error => report.errors.push(error.message));
+    const viewBundle = await build({entryPoints:[path.join(root, 'src/canvas/view.ts')], bundle:true, write:false,
+      format:'iife', globalName:'Cards', platform:'browser', external:['@electron/remote'], target:'es2022'});
+    await board.goto(base + '/');
+    await board.addStyleTag({path: path.join(root, 'src/canvas/styles.css')});
+    await board.addScriptTag({content:viewBundle.outputFiles[0].text});
+    await board.evaluate(() => {
+      const element = document.getElementById('root'); element.style.height = '760px';
+      const noop = () => {};
+      window.editor = Cards.createCanvasView({element, inline:true, onChange:noop, onOpenDocument:noop,
+        onAddDocument:noop, onImportChildren:noop, onChooseBoard:noop, onNewBoard:noop, onRenameBoard:noop,
+        onSave:noop, onReload:noop, onSaveCopy:noop, onRefresh:noop, onDrop:noop, renderPreview:()=>noop,
+        onOpenPdf:async (file, page) => { window.opened = {file, page}; }});
+      editor.setScene({version:1, id:'pdf-export', title:'PDF export', revision:null, updatedAt:Date.now(),
+        viewport:{x:20,y:15,zoom:1}, edges:[], nodes:['visible','later'].map((id, i) => ({
+          id, kind:'file', file:'assets/large.pdf', name:'Test PDF', mediaType:'pdf', color:'neutral',
+          x: i * 1500, y:0, width:360, height:340,
+        }))});
+    });
+    const visible = board.locator('[data-scv-node-id="visible"]');
+    const later = board.locator('[data-scv-node-id="later"]');
+    await visible.locator('img[data-page="1"]').hover({timeout:15000});
+    await visible.getByRole('button',{name:'下一页'}).click();
+    await visible.locator('img[data-page="2"]').click();
+    assert.deepEqual(await board.evaluate(() => window.opened), {file:'assets/large.pdf', page:2});
+    assert.equal(await later.locator('img').count(), 0);
+    const more = board.getByRole('button',{name:/^(更多工具|收起工具)$/});
+    if (await more.getAttribute('aria-expanded') !== 'true') await more.click();
+    const download = board.waitForEvent('download', {timeout:15000});
+    await board.getByRole('button', {name:'导出 PNG', exact:true}).click();
+    const bytes = await fs.readFile(await (await download).path());
+    assert.equal(bytes.subarray(0,8).toString('hex'), '89504e470d0a1a0a');
+    assert.equal(await visible.locator('img').getAttribute('data-page'), '2');
+    assert.equal(await later.locator('img').getAttribute('data-page'), '1');
+    const redPixels = await board.evaluate(async url => {
+      const img = new Image(); img.src = url; await img.decode();
+      const canvas = document.createElement('canvas'); canvas.width = img.width; canvas.height = img.height;
+      const ctx = canvas.getContext('2d'); ctx.drawImage(img, 0, 0);
+      const counts = [0, 0];
+      const data = ctx.getImageData(0,0,img.width,img.height).data;
+      for (let i=0; i<data.length; i+=4) {
+        if (data[i]>200 && data[i+1]<50 && data[i+2]<50) counts[Number(i/4%img.width >= img.width/2)]++;
+      }
+      return counts;
+    }, 'data:image/png;base64,' + bytes.toString('base64'));
+    assert.ok(redPixels.every(count => count > 1000), 'Expected PDF pixels in both halves of the exported board');
+    await board.evaluate(() => editor.dispose());
+    await board.close();
+    report.passed.push('Canvas click opens the displayed PDF page and PNG includes both visible and offscreen cards');
+    await page.evaluate(() => {
+      const target = document.createElement('div'); target.id = 'oversize'; target.className = 'card';
+      document.getElementById('root').prepend(target); window.hugeAbort = new AbortController();
+      PdfCardPreview.mountPdfCardPreview(target, '/assets/huge-no-range.pdf', hugeAbort.signal);
+    });
+    await page.locator('#oversize').getByText(/读取量超出限制/).waitFor({ timeout: 10000 });
+    assert.equal(await page.locator('#oversize img').count(), 0);
+    report.passed.push('A large server response without range support is rejected before buffering the document');
+    await page.evaluate(() => { previewAbort.abort(); hugeAbort.abort(); });
+    assert.deepEqual(report.errors, []);
+    await fs.mkdir(path.join(root, '.qa'), { recursive: true });
+    await page.screenshot({ path: path.join(root, '.qa/canvas-pdf-preview.png') });
+    await fs.writeFile(path.join(root, '.qa/canvas-pdf-preview.json'), JSON.stringify(report, null, 2));
+    console.log(JSON.stringify(report));
+  } catch (error) {
+    console.error(JSON.stringify(report));
+    for (const context of browser.contexts()) for (const page of context.pages()) console.error(await page.locator('body').innerText().catch(() => ''));
+    throw error;
+  } finally { await browser.close(); }
+})().catch(error => { console.error(error); process.exitCode = 1; });
