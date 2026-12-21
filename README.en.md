@@ -21,11 +21,13 @@ PageScape is a SiYuan plugin for live child-document previews and editable, docu
 - **Templates:** built-in study, paper-reading and module templates; save custom templates as native SiYuan canvas documents.
 - **Document-backed storage:** automatic saving, save-copy, conflict protection, JSON Canvas import/export and PNG export.
 
-## Freehand drawing (local preview 0.9.0-dev.20261221)
+## Freehand drawing (local preview 0.9.1-dev.20261221)
 
 Click **手写** on an inline or standalone canvas. Choose a color and a width from 1 to 20 px, then draw with a mouse, stylus or finger. **橡皮** erases entire strokes. Undo and redo work for both tools. Drag with Space held to pan, or use Ctrl and the mouse wheel to zoom. Click **完成** or press Esc to return to the cards.
 
-Strokes save automatically with the board and appear in the minimap, thumbnail and PNG export. They stay in place when cards move or PDF pages change. The original notes and attachments stay intact. The pen uses a fixed width and does not recognize text. Public version 0.8.0 cannot display ink.
+**压感** enables pen pressure by default. Use the slider to set the maximum width. The button shows current pressure as you draw and peak pressure when you lift the pen. Click it to return to fixed width. This preference is saved locally. Mouse, finger and pen input without usable pressure retain a fixed width.
+
+Strokes save automatically with the board and appear in the minimap, thumbnail and PNG export. They stay in place when cards move or PDF pages change. The original notes and attachments stay intact. Handwriting recognition is unavailable. Preview 0.9.0 shows these strokes at a fixed width. Public version 0.8.0 cannot display ink.
 
 ## Media and tags
 

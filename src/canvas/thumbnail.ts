@@ -1,5 +1,5 @@
 import type { CanvasNode, CanvasScene } from './types';
-import { inkPath, inkStrokes, type InkStroke } from './ink';
+import { inkPath, inkStrokes, pressurePath, type InkStroke } from './ink';
 import { canvasContentBounds } from './scene-features';
 
 const NS = 'http://www.w3.org/2000/svg';
@@ -9,6 +9,12 @@ const color = (value: string) => /^#[0-9a-f]{6}$/i.test(value) ? value : colors[
 /** The minimap uses a fixed screen width so a pen line stays visible at a distance. */
 export function createInkPreviewPath(doc: Document, stroke: InkStroke, fixedWidth?: number): SVGPathElement {
   const path = doc.createElementNS(NS, 'path');
+  if (stroke.pressure && fixedWidth === undefined) {
+    path.setAttribute('d', pressurePath(stroke));
+    path.setAttribute('fill', color(stroke.color));
+    path.setAttribute('stroke', 'none');
+    return path;
+  }
   path.setAttribute('d', inkPath(stroke));
   path.setAttribute('stroke', color(stroke.color));
   path.setAttribute('stroke-width', String(fixedWidth ?? stroke.width));

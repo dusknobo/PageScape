@@ -1,6 +1,6 @@
 import type { CanvasEdge, CanvasNode, CanvasScene, CanvasSettings, NodeColor, NodeEnd, NodeSide } from './types';
 import { normalizeCardTags } from './card-tags';
-import { validateInk } from './ink';
+import { validateInkExtensions } from './ink';
 
 const SAFE_ID = /^[a-z0-9][a-z0-9_-]{0,127}$/;
 const DOC_ID = /^\d{14}-[a-z0-9]{7}$/;
@@ -98,7 +98,7 @@ function subpath(value: unknown): string | undefined {
 function extras(value: unknown, scope: 'scene' | 'item' = 'item'): Record<string, unknown> | undefined {
   if (value === undefined) return;
   const source = object(value, 'JSON Canvas 扩展');
-  if (scope === 'scene' && Object.hasOwn(source, 'pagescapeInk')) validateInk(source.pagescapeInk);
+  if (scope === 'scene') validateInkExtensions(source);
   const visit = (input: unknown, depth: number): unknown => {
     if (depth > 32) throw new Error('JSON Canvas 扩展嵌套过深');
     if (input === null || typeof input === 'string' || typeof input === 'boolean') return input;

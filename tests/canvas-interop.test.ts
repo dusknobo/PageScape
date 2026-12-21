@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createScene, normalizeScene, validateCanvasFile, validateCanvasUrl } from '../src/canvas/model';
 import { canvasDocumentContent, parseCanvasDocument } from '../src/canvas/document-format';
 import { hitsInk, inkBounds, inkPath, inkStrokes, setInkStrokes, MAX_INK_POINTS, MAX_INK_STROKE_POINTS, MAX_INK_STROKES } from '../src/canvas/ink';
+import { appendTemplate } from '../src/canvas/scene-features';
 import { exportJsonCanvas, importJsonCanvas, JSON_CANVAS_EXTENSION as EXT } from '../src/canvas/json-canvas';
 import type { CanvasScene } from '../src/canvas/types';
 import { safeCanvasUrl } from '../src/canvas/view-content';
@@ -317,6 +318,98 @@ test('an ink-only canvas imports without an empty-board warning and erasing rest
   assert.deepEqual(inkStrokes(imported), inkStrokes(scene));
   setInkStrokes(scene, []);
   assert.deepEqual(scene, legacy);
+});
+
+test('pressure bytes survive native, JSON Canvas and template round trips without changing v1 strokes', () => {
+  const scene = createScene('压感');
+  const line = { color: '#12aBcD', width: 2.5, points: [-1.25, 0, 1, 2, 3, 4, 5, 6] };
+  const pen = { ...line, pressure: [0, 7, 128, 255] };
+  const dot = { color: '#222222', width: 1, points: [1, 1] };
+  const strokes = [dot, pen, line, { ...dot, pressure: [0] }];
+  scene.jsonCanvas = { vendor: [1, 2] };
+  setInkStrokes(scene, strokes);
+  assert.deepEqual(scene.jsonCanvas.pagescapeInk, { version: 1, strokes: [dot, line, line, dot] });
+  const saved = parseCanvasDocument(canvasDocumentContent(scene)).scene;
+  assert.deepEqual(inkStrokes(saved), strokes);
+  assert.equal(inkStrokes(saved), inkStrokes(saved));
+  assert.notEqual(inkStrokes(saved)[1].pressure, pen.pressure);
+  const output = exportJsonCanvas(saved);
+  assert.deepEqual(output.pagescapeInk, scene.jsonCanvas.pagescapeInk);
+  assert.deepEqual(output.pagescapeInkPressure, scene.jsonCanvas.pagescapeInkPressure);
+  assert.deepEqual(inkStrokes(importJsonCanvas(JSON.stringify(output)).scene), strokes);
+  const pasted = appendTemplate(createScene('粘贴'), { ...saved, name: saved.title }).scene;
+  assert.notDeepEqual(inkStrokes(pasted)[1].points, line.points);
+  assert.deepEqual(inkStrokes(normalizeScene(pasted)).map(s => s.pressure), strokes.map(s => s.pressure));
+});
+
+test('ink append and eraser preserve identities, snapshots, and unrelated metadata', () => {
+  const scene = richScene();
+  scene.jsonCanvas = { vendor: 'keep' };
+  assert.equal(inkStrokes(scene), inkStrokes(scene));
+  const pen = { color: '#000000', width: 3, points: [0, 1, 3, 5], pressure: [35, 150] };
+  const mouse = { color: '#bbccff', width: 2, points: [6, 7] };
+  setInkStrokes(scene, [pen]);
+  const before = { ...scene };
+  const next = [...inkStrokes(scene), mouse];
+  setInkStrokes(scene, next);
+  assert.equal(inkStrokes(scene), next);
+  assert.equal(inkStrokes(scene)[0], inkStrokes(before)[0]);
+  assert.deepEqual(inkStrokes(normalizeScene(before)), [pen]);
+  const after = structuredClone(scene);
+  setInkStrokes(scene, [mouse]);
+  assert.equal(Object.hasOwn(scene.jsonCanvas, 'pagescapeInkPressure'), false);
+  assert.equal(inkStrokes(scene)[0], mouse);
+  assert.deepEqual(inkStrokes(after), [pen, mouse]);
+  setInkStrokes(scene, []);
+  assert.deepEqual(scene.jsonCanvas, { vendor: 'keep' });
+});
+
+test('older editors may erase, move or replace ink without misassigning pressure', () => {
+  const scene = createScene('旧版编辑');
+  const a = { color: '#180c39', width: 4, points: [0, 0, 5, 5] };
+  const b = { ...a, points: [10, 5, 30, 7] };
+  const pen = { ...b, pressure: [34, 255] };
+  setInkStrokes(scene, [{ ...a, pressure: [13, 14] }, pen]);
+  const edited = (strokes: typeof a[]) => normalizeScene({ ...scene,
+    jsonCanvas: { ...scene.jsonCanvas, pagescapeInk: { version: 1, strokes } } });
+  assert.deepEqual(inkStrokes(edited([b])), [pen]);
+  const changed = [{ ...a, width: 5 }, { ...a, color: '#000000' }, { ...a, points: [0, 0, 5, 6] }];
+  assert.deepEqual(inkStrokes(edited(changed)), changed);
+  const erased = normalizeScene({ ...scene, jsonCanvas: { pagescapeInkPressure: scene.jsonCanvas!.pagescapeInkPressure } });
+  assert.deepEqual(inkStrokes(erased), []);
+  setInkStrokes(erased, [b]);
+  assert.deepEqual(inkStrokes(normalizeScene(erased)), [b]);
+  assert.equal(Object.hasOwn(erased.jsonCanvas!, 'pagescapeInkPressure'), false);
+  setInkStrokes(scene, [b, pen]);
+  assert.deepEqual(inkStrokes(edited([b])), [b], 'the surviving identical line is ambiguous');
+});
+
+test('malformed and oversized pressure data fail before replacing existing ink', () => {
+  const scene = createScene('压感');
+  const line = { color: '#abcdef', width: 2, points: [0, 0, 1, 1] };
+  setInkStrokes(scene, [line]);
+  const before = scene.jsonCanvas;
+  for (const pressure of [null, 'value', [], [1], [0, 1, 2], [-1, 0], [0, 256], [0, .5], [NaN, 1], [Infinity, 1], ['1', 1], new Array(2)]) {
+    assert.throws(() => setInkStrokes(scene, [{ ...line, pressure: pressure as number[] }]), /手写压感/);
+    assert.equal(scene.jsonCanvas, before);
+  }
+  assert.throws(() => importJsonCanvas({ nodes: [], pagescapeInk: { version: 1, strokes: [{ ...line, pressure: [0, 1] }] } }), /手写笔画/);
+  const block = (strokes: unknown) => ({ version: 1, strokes });
+  const key = '2-1234abcd1234abcd';
+  for (const pagescapeInkPressure of [
+    null, { version: 2, strokes: {} }, block([]), block({ bad: ['AAE='] }), block({ [key]: 'AAE=' }),
+    block({ [key]: ['%%%?'] }), block({ [key]: ['AA=='] }), block({ [key]: [[]] }),
+    block({ [key]: Array(MAX_INK_STROKES + 1).fill('AAE=') }),
+    block({ '8193-1234abcd1234abcd': [null] }), block({ '8192-1234abcd1234abcd': Array(13).fill(null) }),
+  ]) {
+    const jsonCanvas = { ...before, pagescapeInkPressure };
+    assert.throws(() => normalizeScene({ ...scene, jsonCanvas }), /手写压感/);
+    assert.throws(() => importJsonCanvas({ nodes: [], ...jsonCanvas }), /手写压感/);
+    assert.throws(() => setInkStrokes({ jsonCanvas }, []), /手写压感/);
+  }
+  const full = { ...line, points: Array(MAX_INK_STROKE_POINTS * 2).fill(0), pressure: Array(MAX_INK_STROKE_POINTS).fill(255) };
+  setInkStrokes(scene, [full]);
+  assert.deepEqual(inkStrokes(normalizeScene(scene)), [full]);
 });
 
 test('invalid or newer ink is rejected intact on native load, import and edit', () => {

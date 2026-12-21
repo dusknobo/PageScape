@@ -1,5 +1,5 @@
 import type { CanvasScene } from './types';
-import { inkPath, inkStrokes } from './ink';
+import { inkPath, inkStrokes, pressurePath } from './ink';
 import { canvasContentBounds, canvasVisibility, translateStroke } from './scene-features';
 
 async function dataUrl(url: string, signal: AbortSignal): Promise<string> {
@@ -101,6 +101,11 @@ export async function canvasPng(scene: CanvasScene, world: HTMLElement, signal: 
     for (const source of strokes) {
       // Offset before converting to Path2D to keep subpixel precision far from the origin.
       const stroke = translateStroke(source, offsetX, offsetY);
+      if (stroke.pressure) {
+        context.fillStyle = stroke.color;
+        context.fill(new Path2D(pressurePath(stroke)));
+        continue;
+      }
       // Path2D can discard zero-length segments even when the SVG paints round caps.
       if (stroke.points.length === 2) {
         context.beginPath();

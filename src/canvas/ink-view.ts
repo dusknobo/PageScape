@@ -1,5 +1,5 @@
 import type { CanvasScene, Point } from './types';
-import { hitsInk, inkPath, inkStrokes, MAX_INK_STROKE_POINTS, type InkStroke } from './ink';
+import { hitsInk, inkBounds, inkPath, inkStrokes, MAX_INK_STROKE_POINTS, pressurePath, type InkStroke } from './ink';
 
 interface InkOptions {
   stage: HTMLElement;
@@ -21,6 +21,7 @@ const COLORS = [
 ] as const;
 const PENCIL = 'M15 5l4 4M4 16 17 3a2.8 2.8 0 0 1 4 4L8 20l-5 1z';
 const ERASER = 'M10 20 3.5 13.5a2 2 0 0 1 0-3L12 2l9 9-9 9H10ZM7 7l9 9M11 20h10';
+const PRESSURE_KEY = 'pagescape-pen-pressure';
 
 interface Gesture {
   pointer: number;
@@ -30,6 +31,7 @@ interface Gesture {
   removed: Set<number>;
   draft?: SVGPathElement;
   frame?: number;
+  pen?: { last: number; peak: number };
 }
 
 /** Strokes live in world coordinates. Only the input surface covers the viewport. */
@@ -62,6 +64,12 @@ export function createInkView(options: InkOptions) {
   const size = doc.createElement('span'); size.className = 'scv-ink-size';
   const sample = doc.createElement('i'); sample.setAttribute('aria-hidden', 'true');
   const label = doc.createElement('span'); size.append(sample, label);
+  const pressure = button('压感', '根据笔尖压力改变粗细，滑块设置最大笔宽');
+  pressure.classList.add('scv-ink-pressure'); pressure.setAttribute('aria-label', '压感');
+  const meter = doc.createElement('span'); meter.className = 'scv-ink-pressure-value';
+  meter.setAttribute('aria-hidden', 'true'); pressure.append(meter);
+  let pressureEnabled = true;
+  try { pressureEnabled = doc.defaultView?.localStorage.getItem(PRESSURE_KEY) !== '0'; } catch { /* Optional preference. */ }
   const layer = doc.createElementNS(SVG, 'svg'); layer.classList.add('scv-ink-layer');
   layer.setAttribute('role', 'img'); layer.setAttribute('aria-label', '手写笔迹'); world.append(layer);
   const surface = doc.createElement('div'); surface.className = 'scv-ink-surface'; surface.hidden = true;
@@ -70,13 +78,34 @@ export function createInkView(options: InkOptions) {
   let erasing = false, active: Gesture | undefined;
   let strokes: InkStroke[] = [];
   let paths: SVGPathElement[] = [];
+  const boxes = new WeakMap<InkStroke, NonNullable<ReturnType<typeof inkBounds>>>();
   const swatches = COLORS.map(([name, hex]) => {
     const swatch = button('', name); swatch.className = 'scv-ink-swatch'; swatch.style.backgroundColor = hex;
     swatch.setAttribute('aria-label', name + '笔迹');
     swatch.addEventListener('click', () => { color.value = hex; setTool(false); }, {signal});
     palette.append(swatch); return swatch;
   });
-  palette.append(color); tools.append(pen, erase, palette, width, size, done);
+  palette.append(color); tools.append(pen, erase, palette, width, size, pressure, done);
+
+  function setMeter(text: string, fraction = 0) {
+    if (meter.textContent === text) return;
+    meter.textContent = text;
+    meter.style.setProperty('--scv-pressure', Math.round(fraction * 100) + '%');
+  }
+  function syncPressure() {
+    pressure.setAttribute('aria-pressed', String(pressureEnabled));
+    pressure.title = pressureEnabled
+      ? '笔压越大，笔迹越粗。书写中显示当前压力，抬笔后显示这笔的峰值。若一直显示定宽，请检查驱动的 Windows Ink 设置。'
+      : '开启触控笔压感。鼠标和手指始终使用固定笔宽。';
+    width.title = pressureEnabled ? '压感笔最大笔宽 / 普通笔笔宽' : '笔迹粗细';
+    setMeter(pressureEnabled ? '—' : '关');
+  }
+  pressure.addEventListener('click', () => {
+    pressureEnabled = !pressureEnabled;
+    try { doc.defaultView?.localStorage.setItem(PRESSURE_KEY, pressureEnabled ? '1' : '0'); } catch { /* Keep the session setting. */ }
+    setTool(false); syncPressure(); stage.focus({preventScroll:true});
+  }, {signal});
+  syncPressure();
 
   function setTool(isEraser: boolean) {
     cancel();
@@ -108,10 +137,18 @@ export function createInkView(options: InkOptions) {
   width.addEventListener('input', () => setTool(false), {signal});
   setTool(false);
 
+  function drawPath(path: SVGPathElement, stroke: InkStroke) {
+    if (stroke.pressure) {
+      path.setAttribute('stroke', 'none'); path.style.fill = stroke.color;
+      path.setAttribute('fill-rule', 'nonzero'); path.setAttribute('d', pressurePath(stroke));
+    } else {
+      path.setAttribute('stroke', stroke.color); path.setAttribute('stroke-width', String(stroke.width));
+      path.setAttribute('d', inkPath(stroke));
+    }
+  }
   function makePath(stroke: InkStroke): SVGPathElement {
     const path = doc.createElementNS(SVG, 'path');
-    path.setAttribute('stroke', stroke.color); path.setAttribute('stroke-width', String(stroke.width));
-    path.setAttribute('d', inkPath(stroke));
+    drawPath(path, stroke);
     return path;
   }
   function render() {
@@ -144,35 +181,70 @@ export function createInkView(options: InkOptions) {
   }
   function eraseAlong(gesture: Gesture, point: Point) {
     const radius = 10 / (options.scene()?.viewport.zoom ?? 1);
+    const left = Math.min(point.x, gesture.last.x) - radius, right = Math.max(point.x, gesture.last.x) + radius;
+    const top = Math.min(point.y, gesture.last.y) - radius, bottom = Math.max(point.y, gesture.last.y) + radius;
     for (let i = 0; i < strokes.length; i++) {
-      if (!gesture.removed.has(i) && hitsInk(strokes[i], gesture.last, point, radius)) {
+      if (gesture.removed.has(i)) continue;
+      const stroke = strokes[i];
+      let box = boxes.get(stroke);
+      if (!box) { box = inkBounds([stroke])!; boxes.set(stroke, box); }
+      if (box.x > right || box.x + box.width < left || box.y > bottom || box.y + box.height < top) continue;
+      if (hitsInk(stroke, gesture.last, point, radius)) {
         gesture.removed.add(i); paths[i].style.visibility = 'hidden';
       }
     }
     gesture.last = point;
   }
+  // A device without pressure support reports 0.5 while pressed. Only allocate
+  // samples when the pen supplies an actual pressure signal. Ignore lift-off zero.
+  function readPen(gesture: Gesture, value: number) {
+    const pen = gesture.pen;
+    if (!pen || !Number.isFinite(value) || value <= 0 || value > 1) return;
+    pen.last = value;
+    pen.peak = Math.max(pen.peak, value);
+    if (value !== .5 && !gesture.stroke.pressure) {
+      gesture.stroke.pressure = new Array<number>(gesture.stroke.points.length / 2).fill(128);
+    }
+  }
+  function showPen(gesture: Gesture, finished = false) {
+    if (!gesture.pen) return;
+    const value = finished ? gesture.pen.peak : gesture.pen.last;
+    if (!gesture.stroke.pressure) setMeter('定宽');
+    else setMeter(Math.round(value * 100) + '%', value);
+  }
   function extend(gesture: Gesture, event: PointerEvent, final = false) {
     const rect = stage.getBoundingClientRect();
     const samples = final ? [] : event.getCoalescedEvents?.() || [];
     const zoom = options.scene()?.viewport.zoom ?? 1;
-    for (const sample of [...samples, event]) {
+    for (const sample of samples.length ? samples : [event]) {
       const point = position(sample, rect);
       const distance = Math.hypot(gesture.last.x - point.x, gesture.last.y - point.y);
-      if (distance === 0 || !final && distance * zoom < 1) continue;
+      if (!final && gesture.pen) readPen(gesture, sample.pressure);
+      const { points, pressure } = gesture.stroke;
+      const force = gesture.pen ? Math.round(gesture.pen.last * 255) : 0;
+      if (distance === 0 || !final && distance * zoom < 1) {
+        // A tap can build up pressure without moving. Preserve the strongest point.
+        if (pressure) pressure[pressure.length - 1] = Math.max(pressure[pressure.length - 1], force);
+        continue;
+      }
       if (gesture.erase) { eraseAlong(gesture, point); continue; }
-      const points = gesture.stroke.points;
       if (points.length >= MAX_INK_STROKE_POINTS * 2) {
         // Decimate a very long gesture in place instead of dropping its tail.
         let write = 2;
-        for (let read = 4; read < points.length; read += 4) { points[write++] = points[read]; points[write++] = points[read + 1]; }
+        for (let read = 4; read < points.length; read += 4) {
+          if (pressure) pressure[write / 2] = pressure[read / 2];
+          points[write++] = points[read]; points[write++] = points[read + 1];
+        }
         points.length = write;
+        if (pressure) pressure.length = write / 2;
       }
-      points.push(point.x, point.y); gesture.last = point;
+      points.push(point.x, point.y); pressure?.push(force); gesture.last = point;
     }
+    showPen(gesture, final);
     if (!final && gesture.draft && gesture.frame === undefined) {
       gesture.frame = requestAnimationFrame(() => {
         gesture.frame = undefined;
-        if (active === gesture) gesture.draft?.setAttribute('d', inkPath(gesture.stroke));
+        if (active === gesture && gesture.draft) drawPath(gesture.draft, gesture.stroke);
       });
     }
   }
@@ -190,6 +262,14 @@ export function createInkView(options: InkOptions) {
     active = gesture;
     if (gesture.erase) eraseAlong(gesture, point);
     else {
+      if (pressureEnabled && event.pointerType === 'pen') {
+        gesture.pen = {last: .5, peak: 0};
+        readPen(gesture, event.pressure);
+        if (stroke.pressure) stroke.pressure[0] = Math.round(gesture.pen.last * 255);
+        showPen(gesture);
+      } else if (pressureEnabled) {
+        setMeter(event.pointerType === 'touch' ? '触摸' : '鼠标');
+      }
       gesture.draft = makePath(stroke); gesture.draft.classList.add('scv-ink-draft'); layer.append(gesture.draft);
     }
   }, {signal});

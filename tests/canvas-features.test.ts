@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createScene, normalizeScene } from '../src/canvas/model';
-import { inkStrokes, setInkStrokes } from '../src/canvas/ink';
+import { hitsInk, inkBounds, inkPath, inkStrokes, pressurePath, setInkStrokes } from '../src/canvas/ink';
 import { appendTemplate, canvasContentBounds, canvasVisibility, layoutTree, reconcileChildren } from '../src/canvas/scene-features';
 import { BUILTIN_TEMPLATES, CanvasTemplateLibrary } from '../src/canvas/templates';
 import { importJsonCanvas, exportJsonCanvas } from '../src/canvas/json-canvas';
@@ -116,13 +116,49 @@ test('canvas bounds include stroke thickness, dots, negative coordinates and car
   assert.deepEqual(canvasContentBounds(scene().nodes, [line, dot]), { x: -54, y: -62, width: 604, height: 264 });
 });
 
+test('pressure taps and repeated points use the actual tip diameter and stay finite', () => {
+  const light = { color: '#234567', width: 20, points: [0, 0], pressure: [0] };
+  const firm = { ...light, pressure: [255] };
+  assert.ok(Math.abs(inkBounds([light])!.width - 3.6) < 1e-8);
+  assert.deepEqual(inkBounds([firm]), { x: -10, y: -10, width: 20, height: 20 });
+  const point = { x: 0, y: 4 };
+  assert.ok(!hitsInk(light, point, point, 1));
+  assert.ok(hitsInk(firm, point, point, 1));
+  const repeated = { ...light, points: [0, 0, 0, 0], pressure: [0, 255] };
+  assert.equal(pressurePath(repeated), pressurePath(firm));
+  assert.doesNotMatch(pressurePath(repeated), /NaN|Infinity/);
+  assert.ok(hitsInk(repeated, point, point, 0));
+});
+
+test('pressure changes the outline and eraser reach without changing the centerline', () => {
+  const taper = { color: '#234567', width: 20, points: [0, 0, 100, 0], pressure: [0, 255] };
+  const reverse = { ...taper, pressure: [255, 0] };
+  assert.equal(inkPath(taper), inkPath(reverse));
+  assert.notEqual(pressurePath(taper), pressurePath(reverse));
+  assert.ok(!hitsInk(taper, { x: 0, y: 5 }, { x: 20, y: 5 }, 1));
+  assert.ok(hitsInk(reverse, { x: 0, y: 5 }, { x: 20, y: 5 }, 1));
+  assert.ok(hitsInk(taper, { x: 50, y: 6.5 }, { x: 50, y: 50 }, 1));
+  assert.ok(!hitsInk(taper, { x: 50, y: 7 }, { x: 50, y: 50 }, 1));
+  assert.ok(hitsInk(taper, { x: 50, y: -50 }, { x: 50, y: 50 }, 0));
+  assert.ok(hitsInk(taper, { x: 110, y: -50 }, { x: 110, y: 50 }, 0));
+});
+
+test('variable-width hit testing follows the smoothed corner and does not bridge a loop', () => {
+  const curve = { color: '#234567', width: 4, points: [0, 0, 100, 0, 100, 100], pressure: [20, 255, 20] };
+  const painted = { x: 87.5, y: 12.5 }, corner = { x: 100, y: 0 };
+  assert.ok(hitsInk(curve, painted, painted, 0));
+  assert.ok(!hitsInk(curve, corner, corner, 1));
+  const loop = { ...curve, points: [...curve.points, 0, 100, 0, 0], pressure: [...curve.pressure, 100, 25] };
+  assert.ok(!hitsInk(loop, { x: 30, y: 30 }, { x: 70, y: 70 }, 2));
+});
+
 test('templates move ink and cards together beyond existing strokes and keep destination extensions', () => {
   const original = scene();
   original.jsonCanvas = { extension: 'keep' };
   const existing = { color: '#740017', width: 10, points: [900, -100] };
   setInkStrokes(original, [existing]);
   const template = { ...createScene('Sketch'), name: 'Sketch', nodes: [note('card', 0, 0)], jsonCanvas: { extension: 'skip' } };
-  const line = { color: '#4444ee', width: 4, points: [-20, -10, 10, 20] };
+  const line = { color: '#4444ee', width: 4, points: [-20, -10, 10, 20], pressure: [255, 0] };
   setInkStrokes(template, [line]);
   const before = structuredClone({ original, template });
   const result = appendTemplate(original, template).scene;
