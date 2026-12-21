@@ -1,6 +1,6 @@
 import { createScene, normalizeScene, validateCanvasFile, validateUnresolvedCanvasFile, validateCanvasBackground } from './model';
 import { inkStrokes } from './ink';
-import type { CanvasEdge, CanvasNode, CanvasScene, NodeColor } from './types';
+import type { CanvasEdge, CanvasNode, CanvasScene, NodeColor, PdfProgress } from './types';
 
 export const JSON_CANVAS_EXTENSION = 'x-siyuan-child-cards';
 const EXT = JSON_CANVAS_EXTENSION;
@@ -123,13 +123,14 @@ export function importJsonCanvas(value: string | unknown, options: JsonCanvasImp
         node = { ...base, kind: 'doc', docId, title: text(ext.title, '文档标题', docId), ...(item.subpath === undefined ? {} : { subpath: item.subpath as string }),
           ...(ext.followedFrom === undefined ? {} : { followedFrom: ext.followedFrom as string }), ...(ext.detached === undefined ? {} : { detached: ext.detached as boolean }) };
       } else {
-        knownExtension.push('name', 'mediaType', 'unresolved');
+        knownExtension.push('name', 'mediaType', 'unresolved', 'pdfProgress');
         if (ext.unresolved !== undefined && typeof ext.unresolved !== 'boolean') throw new Error('文件资源状态扩展必须是布尔值');
         const reference = fileReference(item.file);
         node = { ...base, kind: 'file', ...reference, ...cardTitleExtension(ext, knownExtension),
           ...(item.subpath === undefined ? {} : { subpath: item.subpath as string }),
           ...(ext.name === undefined ? {} : { name: ext.name as string }),
           ...(ext.mediaType === undefined ? {} : { mediaType: ext.mediaType as 'image' | 'pdf' | 'audio' | 'video' | 'file' }),
+          ...(ext.pdfProgress === undefined ? {} : { pdfProgress: ext.pdfProgress as PdfProgress }),
           ...(reference.unresolved ? {} : ext.unresolved === undefined ? {} : { unresolved: ext.unresolved as boolean }),
         };
         if (reference.unresolved) warnings.add('画布包含外部相对文件引用，路径已保留；资源需要单独导入，当前显示待导入占位，不读取原路径。');
@@ -197,6 +198,7 @@ export function exportJsonCanvas(value: CanvasScene): JsonCanvasDocument {
       base.file = node.file; if (node.subpath !== undefined) base.subpath = node.subpath;
       if (node.name !== undefined) ext.name = node.name;
       if (node.mediaType !== undefined) ext.mediaType = node.mediaType;
+      if (node.pdfProgress !== undefined) ext.pdfProgress = node.pdfProgress;
       if (node.unresolved !== undefined) ext.unresolved = node.unresolved;
     } else if (node.kind === 'link') { base.url = node.url; if (node.title !== undefined) ext.title = node.title; }
     else {

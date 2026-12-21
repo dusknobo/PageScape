@@ -1,6 +1,7 @@
 import type { CanvasEdge, CanvasNode, CanvasScene, CanvasSettings, NodeColor, NodeEnd, NodeSide } from './types';
 import { normalizeCardTags } from './card-tags';
 import { validateInkExtensions } from './ink';
+import { isLocalPdf, normalizePdfProgress } from './pdf-progress';
 
 const SAFE_ID = /^[a-z0-9][a-z0-9_-]{0,127}$/;
 const DOC_ID = /^\d{14}-[a-z0-9]{7}$/;
@@ -219,12 +220,14 @@ export function normalizeScene(value: unknown): CanvasScene {
       const file = node.unresolved ? validateUnresolvedCanvasFile(node.file) : validateCanvasFile(node.file);
       const name = node.name === undefined ? undefined : text(node.name, '文件名称', MAX_TITLE);
       if (node.mediaType !== undefined && !['image', 'pdf', 'audio', 'video', 'file'].includes(String(node.mediaType))) throw new Error('文件媒体类型无效');
+      const pdfProgress = isLocalPdf(file, node.mediaType, node.unresolved) ? normalizePdfProgress(node.pdfProgress) : undefined;
       totalText += file.length + (name?.length || 0) + (typeof node.subpath === 'string' ? node.subpath.length : 0);
       return {...base, kind: 'file', file, ...cardTitlePresentation(),
         ...(node.subpath === undefined ? {} : {subpath: subpath(node.subpath)}),
         ...(name === undefined ? {} : {name}),
         ...(node.mediaType === undefined ? {} : {mediaType: node.mediaType as 'image' | 'pdf' | 'audio' | 'video' | 'file'}),
         ...(node.unresolved === undefined ? {} : {unresolved: node.unresolved}),
+        ...(pdfProgress ? {pdfProgress} : {}),
       };
     }
     if (node.kind === 'link') {

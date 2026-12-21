@@ -46,6 +46,41 @@ test('JSON Canvas round-trip preserves native docs, all node kinds, settings, co
   assert.deepEqual(warnings, []);
 });
 
+test('each local PDF card retains its progress and explicit reset across SiYuan documents and JSON Canvas', () => {
+  const scene = createScene('PDF 阅读进度');
+  const file = { ...geometry, kind: 'file', color: 'neutral', file: 'assets/book.pdf' } as const;
+  scene.nodes = [
+    { ...file, id: 'start', mediaType: 'pdf', pdfProgress: { page: 1, scale: 1 } },
+    { ...file, id: 'chapter', pdfProgress: { page: 32, scale: 1.25 } },
+    { ...file, id: 'appendix', mediaType: 'file', file: '/assets/book.PDF?v=3#page=4', pdfProgress: { page: 100, scale: 6 } },
+    { ...file, id: 'unread' },
+  ];
+  const reopened = parseCanvasDocument(canvasDocumentContent(scene)).scene;
+  assert.deepEqual(reopened.nodes, scene.nodes);
+  const exported = exportJsonCanvas(reopened);
+  assert.deepEqual((exported.nodes[1][EXT] as Record<string, unknown>).pdfProgress, { page: 32, scale: 1.25 });
+  assert.equal(Object.hasOwn(exported.nodes[3][EXT] as object, 'pdfProgress'), false);
+  assert.deepEqual(importJsonCanvas(JSON.stringify(exported)).scene.nodes, scene.nodes);
+});
+
+test('invalid PDF progress and progress on unrelated resources are ignored without discarding the card', () => {
+  const scene = createScene('PDF 兼容性');
+  const node = { ...geometry, id: 'card', kind: 'file', file: 'assets/book.pdf', color: 'neutral' };
+  for (const pdfProgress of [null, false, '2', [], {}, { page: 1 }, { page: 1, scale: '1' },
+    { page: 0, scale: 1 }, { page: 2.5, scale: 1 }, { page: 2 ** 53, scale: 1 },
+    { page: '1', scale: 1 }, { page: 2, scale: NaN }, { page: 2, scale: 3.75 }]) {
+    assert.deepEqual(normalizeScene({ ...scene, nodes: [{ ...node, pdfProgress }] }).nodes, [node]);
+    const { scene: imported } = importJsonCanvas({ nodes: [{ ...geometry, id: node.id, type: 'file', file: node.file, [EXT]: { pdfProgress } }] });
+    assert.deepEqual(imported.nodes, [node]);
+  }
+  const pdfProgress = { page: 9, scale: 2 };
+  for (const source of [{ file: 'assets/photo.jpg' }, { file: 'assets/photo.jpg?name=.pdf' }, { mediaType: 'image' },
+    { file: 'https://example.org/book.pdf', mediaType: 'pdf' }, { unresolved: true }]) {
+    const card = { ...node, ...source };
+    assert.deepEqual(normalizeScene({ ...scene, nodes: [{ ...card, pdfProgress }] }).nodes, [card]);
+  }
+});
+
 test('external relative resources remain unresolved and export their exact reference without reading paths', () => {
   for (const file of ['images/plot.png', '../attachments/plot.png', 'notes/file.md', '../../outside.png']) {
     const { scene, warnings } = importJsonCanvas({ nodes: [{ id: 'resource', type: 'file', ...geometry, file, subpath: '#Heading' }] });

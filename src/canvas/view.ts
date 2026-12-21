@@ -54,6 +54,9 @@ function content(scene: CanvasScene): string {
 }
 function graphContent(scene: CanvasScene): string {
   return JSON.stringify([scene.nodes.map(item => {
+    if (item.kind === 'file') {
+      const { pdfProgress: _progress, ...node } = item; return node;
+    }
     if (item.kind !== 'doc') return item;
     const { title: _title, ...node } = item; return node;
   }), scene.edges, scene.settings, scene.jsonCanvas]);
@@ -470,6 +473,11 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
     link.setAttribute('aria-label', label); link.title = label; link.draggable = false;
     return link;
   }
+  function mediaSignature(item: Extract<CanvasNode, { kind: 'file' | 'link' }>): string {
+    return JSON.stringify(item.kind === 'file'
+      ? [item.kind, item.file, item.name, item.mediaType, item.unresolved, item.pdfProgress?.page, item.pdfProgress?.scale]
+      : [item.kind, item.url]);
+  }
   function renderMedia(view: NodeView, item: Extract<CanvasNode, { kind: 'file' | 'link' }>): void {
     const target = view.preview;
     if (!target) return;
@@ -477,9 +485,7 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
     const url = item.kind === 'file' && item.unresolved ? undefined : safeCanvasUrl(raw, item.kind === 'link');
     if (item.kind === 'link') view.title.textContent = item.title || (url ? new URL(url).hostname : '网页');
     // Dragging, resizing or changing a label must not restart the media.
-    const signature = JSON.stringify(item.kind === 'file'
-      ? [item.kind, item.file, item.name, item.mediaType, item.unresolved]
-      : [item.kind, item.url]);
+    const signature = mediaSignature(item);
     if (signature === view.signature) return;
     view.signature = signature; view.mediaLifetime?.abort(); view.mediaLifetime = new AbortController();
     const { signal } = view.mediaLifetime;
@@ -506,7 +512,7 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
     }
     const media = item.mediaType || (/\.(png|jpe?g|gif|webp|svg|avif)(?:[?#]|$)/i.test(raw) ? 'image' : /\.(mp4|webm|mov)(?:[?#]|$)/i.test(raw) ? 'video' : /\.(mp3|wav|ogg|m4a)(?:[?#]|$)/i.test(raw) ? 'audio' : 'file');
     if (pdf && url.startsWith('/assets/')) {
-      const identity = scene && { boardId: scene.id, nodeId: item.id };
+      const boardId = scene?.id;
       target.setAttribute('aria-busy', 'true');
       let preview: ReturnType<typeof mountPdfCardPreview> | undefined;
       const check = async () => {
@@ -529,7 +535,7 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
         }
         view.externalUrl = url;
         const open = () => {
-          const page = preview?.page();
+          const page = preview?.page() ?? item.pdfProgress?.page;
           if (!options.onOpenPdf) { resourceLink(page ? url.split('#')[0] + '#page=' + page : url, '打开附件').click(); return; }
           void options.onOpenPdf(url.slice(1).split(/[?#]/, 1)[0], page).catch(() => {
             if (!signal.aborted) setStatus('无法打开思源 PDF 页签，请右键标题在外部打开。', 'error');
@@ -538,7 +544,28 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
         view.openPdf = open;
         if (state === 'available') {
           const thumbnail = el('div', 'scv-pdf-holder'); target.append(thumbnail);
-          preview = mountPdfCardPreview(thumbnail, url, signal, open, identity);
+          preview = mountPdfCardPreview(thumbnail, url, signal, open, {
+            initial: item.pdfProgress,
+            changed(progress) {
+              if (signal.aborted || disposed || !scene || scene.id !== boardId || readOnly()) return;
+              const card = node(item.id);
+              if (card?.kind !== 'file' || card.file !== item.file || nodeViews.get(item.id) !== view) return;
+              if (card.pdfProgress?.page === progress.page && card.pdfProgress.scale === progress.scale) return;
+              // Keep this reader alive on local edits. A different position received
+              // from the stored document invalidates the signature and refreshes it.
+              card.pdfProgress = progress;
+              view.signature = mediaSignature(card);
+              // A turn may finish mid-drag. Never persist uncommitted coordinates.
+              const committed = gesture?.before ?? scene;
+              if (gesture) {
+                const before = committed.nodes.find(candidate => candidate.id === item.id);
+                if (before?.kind !== 'file' || before.file !== item.file) return;
+                before.pdfProgress = progress;
+              }
+              committed.updatedAt = Date.now();
+              invoke(() => options.onChange(clone(committed)));
+            },
+          });
         } else {
           const retryOpen = btn('暂时无法确认附件，点击打开');
           retryOpen.addEventListener('click', open, { signal }); target.append(retryOpen);
@@ -630,7 +657,16 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
   function restore(next: CanvasScene): void {
     if (!scene) return;
     const revision = scene.revision; const updatedAt = scene.updatedAt;
+    // Undo layout and content edits without rewinding reading progress.
+    const currentFiles = new Map(scene.nodes.filter(item => item.kind === 'file').map(item => [item.id, item]));
     scene = historySnapshot(next); scene.revision = revision; scene.updatedAt = updatedAt;
+    for (const item of scene.nodes) {
+      if (item.kind !== 'file') continue;
+      const current = currentFiles.get(item.id);
+      if (current?.file !== item.file) continue;
+      if (current.pdfProgress) item.pdfProgress = current.pdfProgress;
+      else delete item.pdfProgress;
+    }
     selected = new Set([...selected].filter(id => node(id))); selectedEdge = undefined;
     syncNodes(); syncEdges(); updateViewport(); updateSelection(); setBoards(boards); emit();
   }

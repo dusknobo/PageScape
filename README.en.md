@@ -21,7 +21,7 @@ PageScape is a SiYuan plugin for live child-document previews and editable, docu
 - **Templates:** built-in study, paper-reading and module templates; save custom templates as native SiYuan canvas documents.
 - **Document-backed storage:** automatic saving, save-copy, conflict protection, JSON Canvas import/export and PNG export.
 
-## Freehand drawing (local preview 0.9.3-dev.20261221)
+## Freehand drawing (local preview 0.9.4-dev.20261221)
 
 Click **手写** on an inline or standalone canvas. Choose a color and a width from 1 to 20 px, then draw with a mouse, stylus or finger. **橡皮** erases entire strokes. Undo and redo work for both tools. Drag with Space held to pan, or use Ctrl and the mouse wheel to zoom. Click **完成** or press Esc to return to the cards.
 
@@ -31,7 +31,7 @@ Strokes save automatically with the board and appear in the minimap, thumbnail a
 
 ## Media and tags
 
-- **Read PDFs inside cards** – Each card remembers its page and zoom on this device and restores both when you reopen the board. Drag to select text and press Ctrl+C to copy. Hover for page, zoom and fit controls, or use Ctrl and the mouse wheel to zoom just the PDF. Drag empty page space to pan a zoomed page. Drag the header to move the card. To open the current page in a separate reader, use the top-right icon or the header menu. Scans without a text layer cannot be selected.
+- **Read PDFs inside cards** – Each card saves its page and zoom in the board document. SiYuan sync carries them to other devices running a compatible version of PageScape. Drag to select text and press Ctrl+C to copy. Hover for page, zoom and fit controls, or use Ctrl and the mouse wheel to zoom just the PDF. Drag empty page space to pan a zoomed page. Drag the header to move the card. To open the current page in a separate reader, use the top-right icon or the header menu. Scans without a text layer cannot be selected.
 - **Reuse images** – Choose “选择思源已有图片” under More tools to find existing images by filename and reference up to 20 at once without uploading them again.
 - **Titles and tags** – Right-click a note or attachment to customize, hide or restore its title. Hidden custom titles remain searchable. Type labels and custom tags appear below the title. These changes stay on the canvas and leave source notes and attachments unchanged.
 - **Web previews** – Visible web cards automatically visit their URLs, including links imported from `.canvas` files. The local desktop app uses an isolated temporary session. Browsers use a sandboxed iframe subject to embedding rules. Site login and verification requirements still apply. Right-click a header to reload the page or open it externally.

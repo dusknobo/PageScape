@@ -4,6 +4,7 @@ import { PreviewCache } from '../cache';
 import { createPreviewRenderer, isPreviewEmpty } from '../preview';
 import type { DocInfo, NoteChange } from '../types';
 import { newCanvasId, normalizeScene } from './model';
+import { importLocalPdfProgress } from './pdf-progress';
 import { pickCanvasDocuments } from './picker';
 import { CanvasConflictError, CanvasStorageError } from './storage';
 import { createCanvasView } from './view';
@@ -38,6 +39,7 @@ export class CanvasController implements CanvasSession {
   private scene?: CanvasScene;
   private persistedTitle?: string;
   private dirty = false;
+  private onlyLegacyProgress = false;
   private paused = false;
   private disposed = false;
   private closing = false;
@@ -203,6 +205,11 @@ export class CanvasController implements CanvasSession {
       this.sceneLifetime.abort(); this.sceneLifetime = new AbortController();
       clearTimeout(this.saveTimer);
       clearTimeout(this.changeTimer);
+      const importedProgress = !next.settings?.readOnly && !this.readonly() && importLocalPdfProgress(next, this.element.ownerDocument);
+      // Migration alone is recoverable from the old local records. It should
+      // never create a duplicate board when another client has already saved.
+      this.onlyLegacyProgress = importedProgress && !dirty;
+      dirty ||= importedProgress;
       this.scene = next;
       this.persistedTitle = recoveredCopy ? next.title : scene.title;
       this.dirty = dirty;
@@ -223,7 +230,8 @@ export class CanvasController implements CanvasSession {
     this.view.setScene(this.scene);
     this.host.onTitle(this.scene.title);
     this.host.onBoard(this.scene.id);
-    this.view.setStatus(deferredDraft ? '当前为只读；已打开保存的画布，未保存草稿仍保留，恢复副本需在可写时重新打开' : recoveredCopy ? '原画布已有更新，未保存的修改已恢复为副本' : dirty ?
+    this.view.setStatus(this.onlyLegacyProgress ? '正在将本机 PDF 阅读进度保存到画布…' :
+      deferredDraft ? '当前为只读；已打开保存的画布，未保存草稿仍保留，恢复副本需在可写时重新打开' : recoveredCopy ? '原画布已有更新，未保存的修改已恢复为副本' : dirty ?
       (this.paused ? '已恢复未保存的修改；当前工作空间为只读，草稿仍保留' : '已恢复未保存的画布修改') : '已保存');
     if (this.dirty && !this.paused) this.scheduleSave();
     this.loadVisible();
@@ -252,6 +260,7 @@ export class CanvasController implements CanvasSession {
       for (const key of this.loaded) if (!previewKeys.has(key)) this.loaded.delete(key);
       for (const [key, request] of this.loads) if (!previewKeys.has(key)) { request.abort(); this.loads.delete(key); }
       this.dirty = true;
+      this.onlyLegacyProgress = false;
       ++this.editVersion;
       this.writeDraft();
       this.host.onTitle(next.title);
@@ -281,6 +290,7 @@ export class CanvasController implements CanvasSession {
   }
 
   private async saveLoop(): Promise<void> {
+    let refreshedMigration = false;
     while (!this.disposed && this.scene && this.dirty && !this.paused) {
       const snapshot = clone(this.scene);
       const editVersion = this.editVersion;
@@ -291,6 +301,7 @@ export class CanvasController implements CanvasSession {
         const saved = await this.store.save(snapshot, snapshot.revision);
         if (this.disposed || !this.scene || this.scene.id !== saved.id || generation !== this.generation) return;
         this.scene.revision = saved.revision;
+        this.onlyLegacyProgress = false;
         this.persistedTitle = saved.title;
         this.view.setRevision(saved.revision, saved.updatedAt);
         if (this.editVersion === editVersion) {
@@ -302,6 +313,14 @@ export class CanvasController implements CanvasSession {
         void this.refreshBoards();
       } catch (error) {
         if (this.disposed || this.scene?.id !== snapshot.id || generation !== this.generation) return;
+        // Another client may already have migrated or updated this board. Only
+        // rebase automatic imports, never discard actual edits or page turns.
+        if (error instanceof CanvasConflictError && this.onlyLegacyProgress && !refreshedMigration) {
+          if (this.closing) return;
+          refreshedMigration = true;
+          if (await this.showScene(error.latest, false)) continue;
+          return;
+        }
         if (error instanceof CanvasStorageError && error.savedScene && this.scene?.id === error.savedScene.id) {
           this.scene.revision = error.savedScene.revision;
           this.persistedTitle = error.savedScene.title;
@@ -474,7 +493,7 @@ export class CanvasController implements CanvasSession {
         await this.saveTask;
         if (!this.scene || this.closing || this.disposed) return;
         const stamp = this.stamp();
-        if (this.dirty) {
+        if (this.dirty && !this.onlyLegacyProgress) {
           if (!this.canEdit()) return;
           await this.store.copy(clone(this.scene));
           if (this.changedDuringRead(stamp)) { await this.refreshBoards(); return; }
@@ -666,7 +685,7 @@ export class CanvasController implements CanvasSession {
         if (replaceNodeId) {
           const current = this.scene.nodes.find(node => node.id === replaceNodeId);
           if (current?.kind !== 'file' || current.file !== originalFile!.file || current.unresolved !== originalFile!.unresolved) throw new Error('上传期间原附件已变化，未替换或重建节点');
-          const { unresolved: _unresolved, subpath: _subpath, ...base } = current;
+          const { unresolved: _unresolved, subpath: _subpath, pdfProgress: _progress, ...base } = current;
           const replacement: FileNode = { ...base, ...uploaded[0] };
           const next = normalizeScene({ ...this.scene, nodes: this.scene.nodes.map(node => node.id === replaceNodeId ? replacement : node) });
           this.change(next); this.view.setScene(this.scene!);
@@ -903,7 +922,7 @@ export class CanvasController implements CanvasSession {
       // while the read was in flight, including a save that already completed.
       if (!this.current(stamp) || !this.scene || this.scene.revision !== revision || this.saveTask || this.transitionTask) return;
       if (latest.revision !== this.scene.revision || latest.title !== title) {
-        if (this.dirty) {
+        if (this.dirty && !this.onlyLegacyProgress) {
           this.paused = true;
           clearTimeout(this.saveTimer);
           this.view.setStatus('其他窗口已更新此画布，本地修改已保留，请另存副本或重载', 'conflict');
@@ -970,7 +989,7 @@ export class CanvasController implements CanvasSession {
       await this.transitionTask;
       await this.closeEditors();
       await this.flush();
-      if (this.dirty && this.scene && !this.readonly()) {
+      if (this.dirty && !this.onlyLegacyProgress && this.scene && !this.readonly()) {
         await this.store.copy(clone(this.scene));
         this.clearDraft(this.scene.id);
       }

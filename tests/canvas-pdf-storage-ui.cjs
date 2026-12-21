@@ -1,0 +1,189 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { chromium } = require('playwright');
+
+const pluginDir = process.argv[2] || path.resolve(__dirname, '../dist');
+const read = name => fs.readFileSync(path.join(pluginDir, name), 'utf8');
+const resources = process.env.SIYUAN_TEST_RESOURCES || (process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Programs', 'SiYuan', 'resources'));
+if (!resources) throw Error('Set SIYUAN_TEST_RESOURCES to the SiYuan resources directory');
+const rootID = '20261221010101-aaaaaaa', block = '20261221010102-bbbbbbb', box = '20261221010103-ccccccc';
+const rootTitle = 'PDF 阅读进度', file = 'assets/book.pdf';
+
+function threePages() {
+  let pdf = '%PDF-1.4\n';
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Count 3 /Kids [3 0 R 4 0 R 5 0 R] >>',
+    ...Array(3).fill('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 320 240] /Resources << >> >>'),
+  ];
+  const refs = objects.map((object, i) => {
+    const offset = pdf.length;
+    pdf += `${i + 1} 0 obj\n${object}\nendobj\n`;
+    return String(offset).padStart(10, '0') + ' 00000 n \n';
+  });
+  return Buffer.from(pdf + 'xref\n0 6\n0000000000 65535 f \n' + refs.join('') +
+    `trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${pdf.length}\n%%EOF\n`);
+}
+
+// Each simulated device receives only the serialized SiYuan document and its attachment.
+const pdf = threePages();
+const scene = {
+  id: rootID, title: rootTitle, version: 1, revision: null, updatedAt: Date.now(), viewport: { x: 0, y: 0, zoom: 1 }, edges: [],
+  nodes: ['a', 'b'].map((id, i) => ({ id, kind: 'file', file, mediaType: 'pdf', width: 360, height: 320, x: 20 + 390 * i, y: 30, color: 'neutral' })),
+};
+let kramdown = ';;;PageScape/canvas-document\n' + JSON.stringify({ format: 'siyuan-child-cards-canvas', version: 1, scene }) + '\n;;;';
+const content = () => kramdown.split('\n')[1];
+const progress = () => JSON.parse(content()).scene.nodes.map(node => node.pdfProgress);
+const errors = [];
+let writes = 0, afterRead;
+async function serve(route) {
+  const req = route.request(), url = new URL(req.url()), name = url.pathname;
+  if (url.origin !== 'https://workspace.test') { errors.push(url.origin); return route.abort(); }
+  if (name === '/') return route.fulfill({ contentType: 'text/html', body: `<!doctype html>
+    <style>#tab{height:760px}</style><main class="protyle-wysiwyg" contenteditable="true">
+    <div data-type="NodeCustomBlock" data-node-id="${block}"><div id="anchor"></div></div></main><div id="tab"></div>` });
+  if (name.startsWith('/stage/protyle/js/pdf/') || name === '/stage/protyle/js/webview-compat.js') {
+    const resource = path.resolve(resources, name.slice(1));
+    assert.ok(resource.startsWith(path.resolve(resources) + path.sep));
+    return route.fulfill({ contentType: name.endsWith('.js') || name.endsWith('.mjs') ? 'application/javascript' : 'application/octet-stream', path: resource });
+  }
+  if (name === '/' + file) {
+    const [, first, last] = /^bytes=(\d+)-(\d+)$/.exec(req.headers().range);
+    const end = Math.min(Number(last), pdf.length - 1);
+    return route.fulfill({ status: 206, contentType: 'application/pdf', headers: { 'Content-Range': `bytes ${first}-${end}/${pdf.length}` }, body: pdf.subarray(+first, end + 1) });
+  }
+  const body = req.postDataJSON() || {};
+  let data;
+  if (name === '/api/notebook/lsNotebooks') data = { notebooks: [{ id: box, closed: false }] };
+  else if (name === '/api/query/sql' && body.mode === 'readonly') data = [{ id: rootID, content: rootTitle, updated: '20261221010101' }];
+  else if (name === '/api/block/getBlockInfo' && body.id === rootID) data = { rootID, rootTitle, box, path: '/' + rootID + '.sy' };
+  else if (name === '/api/block/getChildBlocks' && body.id === rootID) data = [{ id: block, type: 'custom' }];
+  else if (name === '/api/block/getBlockKramdown' && body.id === block) {
+    data = { kramdown };
+    afterRead?.(); afterRead = undefined;
+  }
+  else if (name === '/api/attr/getBlockAttrs' && body.id === block) data = { 'custom-scc-canvas': '1', 'custom-data-assets-scc-0': file };
+  else if (name === '/api/block/updateBlock' && body.id === block && body.dataType === 'markdown') {
+    kramdown = body.data; writes++; data = [];
+    if (!kramdown.includes('custom-data-assets-scc-0="' + file + '"')) errors.push('Missing PDF attachment reference');
+  } else { errors.push(name); return route.abort(); }
+  return route.fulfill({ json: { code: 0, data } });
+}
+
+(async () => {
+  const executablePath = process.env.SIYUAN_TEST_CHROMIUM;
+  const browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : { channel: 'msedge' }) });
+  async function open({ inline = false, readonly = false, legacy = {} } = {}) {
+    const page = await browser.newPage({ viewport: { width: 1150, height: 815 } });
+    page.setDefaultTimeout(12000);
+    page.on('pageerror', error => errors.push(error.message));
+    await page.route('**/*', serve);
+    await page.goto('https://workspace.test/');
+    assert.equal(await page.evaluate(() => localStorage.length + sessionStorage.length), 0);
+    await page.addStyleTag({ content: read('index.css') });
+    await page.evaluate(({ rootID, i18n, readonly, legacy, file }) => {
+      for (const [id, saved] of Object.entries(legacy)) {
+        localStorage.setItem('pagescape-pdf-v1:' + JSON.stringify([rootID, id, '/' + file]), JSON.stringify(saved));
+      }
+      const noop = () => {};
+      window.siyuan = { config: { readonly } };
+      window.module = { exports: {} };
+      window.require = name => {
+        if (name !== 'siyuan') throw Error('Unexpected module ' + name);
+        return {
+          Plugin: class {
+            name = 'PageScape'; app = {}; customBlockRenders = {}; eventBus = { on: noop, off: noop }; i18n = i18n;
+            addTab(tab) { this.tab = tab; } addCommand() {} addTopBar() {} addIcons() {}
+          },
+          getFrontend: () => 'browser-desktop', saveLayout: noop,
+          getAllEditor: () => [{ protyle: { block: { rootID }, wysiwyg: { element: document.querySelector('main') } } }],
+        };
+      };
+    }, { rootID, i18n: JSON.parse(read('i18n/zh_CN.json')), readonly, legacy, file });
+    await page.addScriptTag({ content: read('index.js') });
+    await page.evaluate(({ inline, rootID, content }) => {
+      window.plugin = new module.exports(); plugin.onload();
+      if (inline) plugin.customBlockRenders['canvas-document'].render({ element: document.querySelector('#anchor'), content });
+      else {
+        window.tab = { element: document.querySelector('#tab'), tab: { updateTitle() {} }, data: { boardId: rootID } };
+        plugin.tab.init.call(tab);
+      }
+    }, { inline, rootID, content: content() });
+    const card = id => page.locator(`[data-scv-node-id="${id}"]`);
+    return {
+      async check(id, { page: number, scale }) {
+        const reader = card(id).locator('.scv-pdf-preview');
+        await reader.locator(`canvas[data-page="${number}"]`).waitFor();
+        assert.equal(await reader.getAttribute('data-zoom'), String(scale));
+      },
+      refresh() { return page.evaluate(() => plugin.tab.update.call(tab)); },
+      async press(id, action, number) {
+        await card(id).locator('.scv-pdf-preview').hover();
+        await card(id).locator('.scv-pdf-' + action).click();
+        if (number) await card(id).locator(`canvas[data-page="${number}"]`).waitFor();
+      },
+      async saved() {
+        await page.waitForFunction(() => document.querySelector('.scv-status')?.textContent === '已保存' && !sessionStorage.length);
+      },
+      async close() {
+        await page.evaluate(() => plugin.onunload());
+        assert.equal(await page.evaluate(() => sessionStorage.length), 0, 'No draft needed to recover progress');
+        await page.close();
+      },
+    };
+  }
+  try {
+    const start = { page: 1, scale: 1 }, second = { page: 2, scale: 1.25 }, third = { page: 3, scale: 1.5 };
+    // A second window saves a more recent position after the initial document
+    // read but before the migration's revision check.
+    const original = kramdown;
+    const remote = JSON.parse(content());
+    remote.scene.nodes[0].pdfProgress = third;
+    afterRead = () => { kramdown = kramdown.replace(content(), JSON.stringify(remote)); };
+    const migrating = await open({ legacy: { a: second } });
+    await migrating.check('a', third);
+    await migrating.saved();
+    await migrating.close();
+    assert.equal(writes, 0, 'A concurrent document update takes priority over migration');
+    kramdown = original;
+    const first = await open({ inline: true, legacy: { a: second } });
+    await first.check('a', second); await first.check('b', start);
+    await first.saved();
+    assert.deepEqual(progress(), [second, undefined], 'Import the legacy record only for its own card');
+    const peer = await open();
+    await peer.check('a', second); await peer.check('b', start);
+    await first.press('a', 'next', 3); await first.press('a', 'zoom-in');
+    await first.press('b', 'next', 2); await first.press('b', 'zoom-in');
+    await first.saved();
+    assert.deepEqual(progress(), [third, second], 'Autosave both cards in the document');
+    await first.close();
+    const beforeRefresh = writes;
+    await peer.refresh();
+    await peer.check('a', third); await peer.check('b', second);
+    await peer.close();
+    assert.equal(writes, beforeRefresh, 'Refreshing an open tab should not write the same data back');
+
+    const next = await open();
+    await next.check('a', third); await next.check('b', second);
+    await next.press('b', 'prev', 1); await next.press('b', 'fit');
+    await next.close(); // Unload before the debounce timer fires.
+    assert.deepEqual(progress(), [third, start], 'An explicit return to the first page at fit must survive close');
+
+    const savedWrites = writes;
+    const stale = await open({ inline: true, legacy: { a: second, b: third } });
+    await stale.check('a', third); await stale.check('b', start);
+    await stale.close();
+    assert.equal(writes, savedWrites, 'Stale preferences cannot overwrite synchronized card data');
+
+    const locked = await open({ readonly: true });
+    await locked.check('a', third);
+    await locked.press('a', 'prev', 2); await locked.press('a', 'zoom-out');
+    await locked.check('a', second);
+    await locked.close();
+    assert.equal(writes, savedWrites, 'Read-only readers must not save');
+    assert.deepEqual(progress(), [third, start]);
+    assert.deepEqual(errors, []);
+    console.log('PDF document storage passed: concurrent migration, legacy import, per-card autosave, open tab refresh, fresh client, close flush, stale cache, read-only browsing');
+  } finally { await browser.close(); }
+})().catch(error => { console.error(error); process.exitCode = 1; });

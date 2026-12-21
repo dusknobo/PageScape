@@ -1,33 +1,10 @@
 import { rangeCache, renderPage, withPreviewSlot, type PdfPageView } from './pdf-page';
+import { PDF_ZOOMS as ZOOMS } from './pdf-progress';
+import type { PdfProgress } from './types';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const OPEN_PATH = 'M8 4H4v12h12v-4M11 3h6v6M17 3 9 11';
-const ZOOMS = [1, 1.25, 1.5, 2, 2.5, 3, 4, 5, 6];
-type PdfCardId = { boardId: string; nodeId: string };
-
-// Inline and standalone readers share local preferences without revising the document.
-function readingPosition(doc: Document, url: string, card: PdfCardId) {
-  const path = decodeURIComponent(url.split(/[?#]/, 1)[0]);
-  const key = 'pagescape-pdf-v1:' + JSON.stringify([card.boardId, card.nodeId, path]);
-  return {
-    read() {
-      try {
-        const saved = JSON.parse(doc.defaultView?.localStorage.getItem(key) || 'null');
-        return {
-          page: Number.isSafeInteger(saved?.page) && saved.page > 0 ? saved.page as number : 1,
-          zoom: Math.max(0, ZOOMS.indexOf(saved?.scale)),
-        };
-      } catch { return {page: 1, zoom: 0}; }
-    },
-    save(page: number, zoom: number) {
-      try {
-        const storage = doc.defaultView?.localStorage;
-        if (page === 1 && zoom === 0) storage?.removeItem(key);
-        else storage?.setItem(key, JSON.stringify({page, scale: ZOOMS[zoom]}));
-      } catch { /* A blocked or full store must not interrupt reading. */ }
-    },
-  };
-}
+type ReadingPosition = { initial?: PdfProgress; changed: (progress: PdfProgress) => void };
 
 function icon(doc: Document, path: string) {
   const svg = doc.createElementNS(SVG_NS, 'svg');
@@ -69,10 +46,9 @@ function disposePage(page?: PdfPageView) {
   page.textLayer.replaceChildren();
 }
 
-/** A reader belongs to one card view. Selecting, copying, zooming and paging never edit the board. */
-export function mountPdfCardPreview(target: HTMLElement, url: string, signal: AbortSignal, open?: () => void, card?: PdfCardId) {
+/** Only explicit zoom changes and successful page turns update the owning card. */
+export function mountPdfCardPreview(target: HTMLElement, url: string, signal: AbortSignal, open?: () => void, position?: ReadingPosition) {
   const doc = target.ownerDocument;
-  const position = card && readingPosition(doc, url, card);
   const cache = rangeCache(signal);
   let observer: IntersectionObserver | undefined;
   let request: AbortController | undefined, refinement: AbortController | undefined;
@@ -172,7 +148,7 @@ export function mountPdfCardPreview(target: HTMLElement, url: string, signal: Ab
     const x = client?.x ?? box.x + box.width / 2, y = client?.y ?? box.y + box.height / 2;
     const fx = (x - old.x) / old.width, fy = (y - old.y) / old.height;
     zoom = index; updateControls(); layout();
-    position?.save(current, zoom);
+    position?.changed({page: current, scale: ZOOMS[zoom]});
     const rect = sheet.getBoundingClientRect();
     if (rect.width > 0 && rect.height > 0) {
       reader.scrollLeft += (rect.x + rect.width * fx - x) * reader.offsetWidth / box.width;
@@ -207,7 +183,7 @@ export function mountPdfCardPreview(target: HTMLElement, url: string, signal: Ab
       updateControls(); layout();
       reader.scrollTop = reader.scrollLeft = 0;
       // Initial display and offscreen export must not overwrite another tab's progress.
-      if (previousPage) position?.save(current, zoom);
+      if (previousPage) position?.changed({page: current, scale: ZOOMS[zoom]});
     } catch (error) {
       if (job.signal.aborted || signal.aborted || request !== job) return;
       cache.clear(); failedPage = pageNumber; wanted = current || 1;
@@ -266,8 +242,8 @@ export function mountPdfCardPreview(target: HTMLElement, url: string, signal: Ab
   const start = () => {
     if (signal.aborted || current || request) return;
     observer?.disconnect();
-    const saved = position?.read();
-    zoom = saved?.zoom ?? 0;
+    const saved = position?.initial;
+    zoom = Math.max(0, ZOOMS.indexOf(saved?.scale ?? 1));
     turn(saved?.page ?? 1);
   };
   target.setAttribute('aria-busy', 'true');
@@ -278,7 +254,7 @@ export function mountPdfCardPreview(target: HTMLElement, url: string, signal: Ab
   if (typeof IntersectionObserver === 'undefined') start();
   else { observer = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting)) start(); }, {rootMargin:'120px'}); observer.observe(target); }
   return {
-    page: () => current || position?.read().page || 1,
+    page: () => current || position?.initial?.page || 1,
     async prepareExport(): Promise<void> {
       if (!current && !loading) start();
       await loading;
