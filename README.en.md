@@ -28,7 +28,13 @@ Click **手写** on an inline or standalone canvas. Choose a color and a width f
 
 **压感** enables pen pressure by default. Use the slider to set the maximum width. The button shows current pressure as you draw and peak pressure when you lift the pen. Click it to return to fixed width. This preference is saved locally. Mouse, finger and pen input without usable pressure retain a fixed width.
 
-Strokes save automatically with the board and appear in the minimap, thumbnail and PNG export. They stay in place when cards move or PDF pages change. The original notes and attachments stay intact. Handwriting recognition is unavailable.
+Board strokes save automatically and appear in the minimap, thumbnail and PNG export. They stay in place when cards move or PDF pages change. Handwriting recognition is unavailable.
+
+### Handwriting on PDF pages (development build)
+
+Hover over a local PDF card and click the **pencil** at the top right. Use the upper toolbar to draw, erase, pan, adjust color and width or toggle pen pressure. Turn pages or zoom with the lower controls. Click **✓** or press **Esc** to return to text selection.
+
+Strokes follow the page when you zoom or pan and reappear when you return to that page. Each card keeps its own marks in the board document. The PDF stays unchanged. PNG exports include the current page’s ink and highlights. JSON Canvas exports retain annotations for all pages.
 
 ## Media and tags
 
@@ -43,7 +49,7 @@ Check web links before sharing a PNG. The image includes the full URL, which may
 
 Requires SiYuan **3.8.3** or later. Search for **PageScape** under Settings → Marketplace → Plugins. Users of 0.7.0 and 0.8.0 can update directly. For manual upgrades, save your boards and disable the plugin before replacing its files.
 
-**Use a version that supports PDF annotations on every device that edits a shared board.** Older releases may discard annotations when saving. Select PDF text and click the speech bubble at the top right to highlight it or add a comment. With no selection, use the same button to write a page note or browse annotations. Annotations stay with the board and leave the PDF unchanged.
+**Use a version that supports PDF handwriting on every device that edits a shared board.** Older releases may discard ink and annotations when saving. Select PDF text and click the speech bubble at the top right to highlight it or add a comment. With no selection, use the same button to write a page note or browse annotations.
 
 ### Manual installation
 

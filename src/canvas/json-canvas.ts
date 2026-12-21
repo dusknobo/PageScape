@@ -1,6 +1,6 @@
 import { createScene, normalizeScene, validateCanvasFile, validateUnresolvedCanvasFile, validateCanvasBackground } from './model';
 import { inkStrokes } from './ink';
-import type { CanvasEdge, CanvasNode, CanvasScene, NodeColor, PdfAnnotation, PdfProgress } from './types';
+import type { CanvasEdge, CanvasNode, CanvasScene, NodeColor, PdfAnnotation, PdfInkStroke, PdfProgress } from './types';
 
 export const JSON_CANVAS_EXTENSION = 'x-siyuan-child-cards';
 const EXT = JSON_CANVAS_EXTENSION;
@@ -123,7 +123,7 @@ export function importJsonCanvas(value: string | unknown, options: JsonCanvasImp
         node = { ...base, kind: 'doc', docId, title: text(ext.title, '文档标题', docId), ...(item.subpath === undefined ? {} : { subpath: item.subpath as string }),
           ...(ext.followedFrom === undefined ? {} : { followedFrom: ext.followedFrom as string }), ...(ext.detached === undefined ? {} : { detached: ext.detached as boolean }) };
       } else {
-        knownExtension.push('name', 'mediaType', 'unresolved', 'pdfProgress', 'pdfAnnotations');
+        knownExtension.push('name', 'mediaType', 'unresolved', 'pdfProgress', 'pdfAnnotations', 'pdfInk');
         if (ext.unresolved !== undefined && typeof ext.unresolved !== 'boolean') throw new Error('文件资源状态扩展必须是布尔值');
         const reference = fileReference(item.file);
         node = { ...base, kind: 'file', ...reference, ...cardTitleExtension(ext, knownExtension),
@@ -132,6 +132,7 @@ export function importJsonCanvas(value: string | unknown, options: JsonCanvasImp
           ...(ext.mediaType === undefined ? {} : { mediaType: ext.mediaType as 'image' | 'pdf' | 'audio' | 'video' | 'file' }),
           ...(ext.pdfProgress === undefined ? {} : { pdfProgress: ext.pdfProgress as PdfProgress }),
           ...(ext.pdfAnnotations === undefined ? {} : { pdfAnnotations: ext.pdfAnnotations as PdfAnnotation[] }),
+          ...(ext.pdfInk === undefined ? {} : { pdfInk: ext.pdfInk as PdfInkStroke[] }),
           ...(reference.unresolved ? {} : ext.unresolved === undefined ? {} : { unresolved: ext.unresolved as boolean }),
         };
         if (reference.unresolved) warnings.add('画布包含外部相对文件引用，路径已保留；资源需要单独导入，当前显示待导入占位，不读取原路径。');
@@ -149,6 +150,7 @@ export function importJsonCanvas(value: string | unknown, options: JsonCanvasImp
       };
       if (item.background && !/^https?:\/\/|^\/?assets\//i.test(String(item.background))) warnings.add('分组背景引用已保留；外部背景资源需要单独导入。');
     }
+    if (ext.pdfInk !== undefined && node.kind !== 'file') throw new Error('手写批注仅支持思源本地 PDF 附件');
     const extra = extraFields(item, known, knownExtension); if (extra) node.jsonCanvas = extra;
     return node;
   });
@@ -201,6 +203,7 @@ export function exportJsonCanvas(value: CanvasScene): JsonCanvasDocument {
       if (node.mediaType !== undefined) ext.mediaType = node.mediaType;
       if (node.pdfProgress !== undefined) ext.pdfProgress = node.pdfProgress;
       if (node.pdfAnnotations !== undefined) ext.pdfAnnotations = node.pdfAnnotations;
+      if (node.pdfInk !== undefined) ext.pdfInk = node.pdfInk;
       if (node.unresolved !== undefined) ext.unresolved = node.unresolved;
     } else if (node.kind === 'link') { base.url = node.url; if (node.title !== undefined) ext.title = node.title; }
     else {

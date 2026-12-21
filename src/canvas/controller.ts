@@ -674,7 +674,7 @@ export class CanvasController implements CanvasSession {
     if (replaceNodeId && !files.length) return;
     if (replaceNodeId && files.length !== 1) { this.view.setStatus('替换附件时请选择一个文件，原附件未修改', 'error'); return; }
     const originalFile = original?.kind === 'file' ? {
-      file: original.file, unresolved: original.unresolved, annotations: JSON.stringify(original.pdfAnnotations),
+      file: original.file, unresolved: original.unresolved, annotations: JSON.stringify([original.pdfAnnotations, original.pdfInk]),
     } : undefined;
     const boardId = this.scene.id; const generation = this.generation;
     const signal = AbortSignal.any([this.lifetime.signal, this.sceneLifetime.signal]);
@@ -687,8 +687,8 @@ export class CanvasController implements CanvasSession {
         if (replaceNodeId) {
           const current = this.scene.nodes.find(node => node.id === replaceNodeId);
           if (current?.kind !== 'file' || current.file !== originalFile!.file || current.unresolved !== originalFile!.unresolved) throw new Error('上传期间原附件已变化，未替换或重建节点');
-          if (JSON.stringify(current.pdfAnnotations) !== originalFile!.annotations) throw new Error('上传期间 PDF 批注已变化，未替换原附件');
-          const { unresolved: _unresolved, subpath: _subpath, pdfProgress: _progress, pdfAnnotations: _annotations, ...base } = current;
+          if (JSON.stringify([current.pdfAnnotations, current.pdfInk]) !== originalFile!.annotations) throw new Error('上传期间 PDF 批注已变化，未替换原附件');
+          const { unresolved: _unresolved, subpath: _subpath, pdfProgress: _progress, pdfAnnotations: _annotations, pdfInk: _ink, ...base } = current;
           const replacement: FileNode = { ...base, ...uploaded[0] };
           const next = normalizeScene({ ...this.scene, nodes: this.scene.nodes.map(node => node.id === replaceNodeId ? replacement : node) });
           this.change(next); this.view.setScene(this.scene!);

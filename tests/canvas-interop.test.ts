@@ -5,7 +5,8 @@ import { canvasDocumentContent, parseCanvasDocument } from '../src/canvas/docume
 import { hitsInk, inkBounds, inkPath, inkStrokes, setInkStrokes, MAX_INK_POINTS, MAX_INK_STROKE_POINTS, MAX_INK_STROKES } from '../src/canvas/ink';
 import { appendTemplate } from '../src/canvas/scene-features';
 import { exportJsonCanvas, importJsonCanvas, JSON_CANVAS_EXTENSION as EXT } from '../src/canvas/json-canvas';
-import type { CanvasScene, PdfAnnotation } from '../src/canvas/types';
+import type { CanvasScene, PdfAnnotation, PdfInkStroke } from '../src/canvas/types';
+import { PDF_INK_UNITS, normalizePdfInk } from '../src/canvas/pdf-ink';
 import { MAX_PDF_ANNOTATIONS, MAX_PDF_NOTE, MAX_PDF_QUOTE, MAX_PDF_RECTS, normalizePdfAnnotations } from '../src/canvas/pdf-annotations';
 import { safeCanvasUrl } from '../src/canvas/view-content';
 import { normalizeCardTags, parseCardTags } from '../src/canvas/card-tags';
@@ -138,6 +139,66 @@ test('invalid PDF annotations fail without truncating notes, accepting unsafe po
   for (const source of [{ file: 'assets/image.png' }, { file: 'https://example.org/book.pdf' }, { mediaType: 'image' }, { unresolved: true }]) {
     assert.throws(() => normalizeScene({ ...scene, nodes: [{ ...card, ...source, pdfAnnotations: [pageNote] }] }), /本地 PDF/);
   }
+});
+
+test('PDF ink keeps page coordinates, order and pressure independently of other cards, highlights and board ink', () => {
+  const scene = createScene('PDF 手写批注');
+  const card = { ...geometry, kind: 'file', color: 'neutral', file: 'assets/book.pdf' } as const;
+  const dot: PdfInkStroke = { page: 1, color: '#ff7700', width: 1, points: [0, 0] };
+  const pen: PdfInkStroke = { page: 3, color: '#AbCd12', width: 32, points: [20.5, 8, 252, 491.2, PDF_INK_UNITS, 0], pressure: [0, 127, 255] };
+  const strokes = [dot, pen, { ...dot, page: 3 }, { ...pen, page: 1 }];
+  scene.nodes = [
+    { ...card, id: 'a', pdfProgress: { page: 3, scale: 2 }, pdfAnnotations: [pageNote, highlight], pdfInk: strokes },
+    { ...card, id: 'b', mediaType: 'pdf', pdfInk: [dot] },
+    { ...card, id: 'c', mediaType: 'file', file: '/assets/book.PDF?q=1#page=4', pdfInk: [pen] },
+    { ...card, id: 'd' },
+  ];
+  const boardStroke = { color: '#00AA00', width: 3, points: [-2100, 4321], pressure: [160] };
+  setInkStrokes(scene, [boardStroke]);
+  const reopened = parseCanvasDocument(canvasDocumentContent(scene)).scene;
+  assert.deepEqual(reopened.nodes, scene.nodes);
+  const output = exportJsonCanvas(reopened);
+  assert.deepEqual((output.nodes[0][EXT] as Record<string, unknown>).pdfInk, strokes);
+  assert.equal(Object.hasOwn(output.nodes[3][EXT] as object, 'pdfInk'), false);
+  const imported = importJsonCanvas(JSON.stringify(output)).scene;
+  assert.deepEqual(imported.nodes, scene.nodes);
+  assert.deepEqual(inkStrokes(imported), [boardStroke]);
+  const copy = normalizePdfInk(strokes)!;
+  assert.notEqual(copy[1].points, pen.points);
+  assert.notEqual(copy[1].pressure, pen.pressure);
+  assert.equal(normalizePdfInk([]), undefined);
+});
+
+test('PDF ink rejects malformed data, unrelated resources and oversized drawings without losing existing strokes', () => {
+  const scene = createScene('PDF 手写校验');
+  const card = { ...geometry, id: 'pdf', kind: 'file', file: 'assets/book.pdf', color: 'neutral' } as const;
+  const stroke = { page: 1, color: '#001122', width: 2, points: [11, 22], pressure: [133] };
+  const check = (pdfInk: unknown) => normalizeScene({ ...scene, nodes: [{ ...card, pdfInk }] });
+  for (const invalid of [
+    null, false, {}, [null], [1], [{ ...stroke, extra: 'unknown' }], [{ ...stroke, color: 'url(#id)' }],
+    ...[0, -1, 1.5, 2 ** 53, NaN, '2', undefined].map(page => [{ ...stroke, page }]),
+    ...[0, -1, 33, NaN, '1'].map(width => [{ ...stroke, width }]),
+    ...[[], [1], [-.01, 0], [0, PDF_INK_UNITS + .01], [NaN, 0], [0, Infinity]].map(points => [{ ...stroke, points }]),
+    ...[null, [], [1, 2], [-1], [1.5], [256], ['0']].map(pressure => [{ ...stroke, pressure }]),
+  ]) assert.throws(() => check(invalid), /手写/);
+  const pdfInk = [stroke];
+  for (const source of [{ file: 'assets/image.png' }, { file: 'https://example.org/book.pdf' }, { mediaType: 'image' }, { unresolved: true }, { kind: 'text', text: 'a' }]) {
+    assert.throws(() => normalizeScene({ ...scene, nodes: [{ ...card, ...source, pdfInk }] }), /本地 PDF/);
+  }
+  const foreign = { ...geometry, type: 'file', id: 'x', [EXT]: { pdfInk } };
+  for (const file of ['../book.pdf', 'https://example.org/book.pdf', 'assets/book.png', 'siyuan://blocks/' + DOC]) {
+    assert.throws(() => importJsonCanvas({ nodes: [{ ...foreign, file }] }), /本地 PDF/);
+  }
+  assert.throws(() => importJsonCanvas({ nodes: [{ ...foreign, file: card.file, [EXT]: { pdfInk: [{ ...stroke, page: 0 }] } }] }), /手写页码/);
+  const full = { ...stroke, points: Array(MAX_INK_STROKE_POINTS * 2).fill(501.125), pressure: Array(MAX_INK_STROKE_POINTS).fill(240) };
+  assert.deepEqual(normalizePdfInk([full]), [full]);
+  assert.throws(() => check([{ ...full, points: [...full.points, 1, 2] }]), /单条手写笔画/);
+  assert.throws(() => check(Array(MAX_INK_STROKES + 1).fill(stroke)), /手写笔画/);
+  const count = Math.floor(MAX_INK_POINTS / MAX_INK_STROKE_POINTS);
+  const pages = Array.from({ length: count }, (_, i) => ({ ...full, page: i + 1 }));
+  assert.throws(() => check([...pages, { ...full, page: count + 1 }]), /手写点总数/);
+  assert.doesNotThrow(() => check(pages));
+  assert.throws(() => normalizeScene({ ...scene, nodes: ['a', 'b'].map(id => ({ ...card, id, pdfInk: pages })) }), /文字总量/);
 });
 
 test('external relative resources remain unresolved and export their exact reference without reading paths', () => {

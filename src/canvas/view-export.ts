@@ -1,5 +1,5 @@
 import type { CanvasScene } from './types';
-import { inkPath, inkStrokes, pressurePath } from './ink';
+import { inkPath, inkStrokes, pressurePath, type InkStroke } from './ink';
 import { canvasContentBounds, canvasVisibility, translateStroke } from './scene-features';
 
 async function dataUrl(url: string, signal: AbortSignal): Promise<string> {
@@ -14,6 +14,21 @@ async function dataUrl(url: string, signal: AbortSignal): Promise<string> {
   });
 }
 
+function paintStroke(context: CanvasRenderingContext2D, stroke: InkStroke) {
+  context.fillStyle = stroke.color;
+  if (stroke.pressure) {
+    context.fill(new Path2D(pressurePath(stroke)));
+  } else if (stroke.points.length === 2) {
+    // Path2D can discard zero-length segments even when the SVG paints round caps.
+    context.beginPath();
+    context.arc(stroke.points[0], stroke.points[1], stroke.width / 2, 0, 2 * Math.PI);
+    context.fill();
+  } else {
+    context.strokeStyle = stroke.color; context.lineWidth = stroke.width;
+    context.stroke(new Path2D(inkPath(stroke)));
+  }
+}
+
 /** Rasterize the real, styled card DOM; an unreadable image fails visibly instead of disappearing. */
 export async function canvasPng(scene: CanvasScene, world: HTMLElement, signal: AbortSignal): Promise<Blob> {
   const strokes = inkStrokes(scene);
@@ -22,6 +37,7 @@ export async function canvasPng(scene: CanvasScene, world: HTMLElement, signal: 
   // Never clone a guest or its partition. Export a static address for each link,
   // including off-screen cards, without navigating or interrupting the live page.
   const links = new Map(scene.nodes.filter(item => item.kind === 'link').map(item => [item.id, item.url]));
+  const pdfInk = new Map(scene.nodes.filter(item => item.kind === 'file').map(item => [item.id, item.pdfInk]));
   const originals: Element[] = [], copies: Element[] = [];
   const addresses = new Map<Element, string>();
   function copyTree(source: Element): Element {
@@ -33,8 +49,10 @@ export async function canvasPng(scene: CanvasScene, world: HTMLElement, signal: 
       if (!page?.width || !page.height) throw new Error('PDF 页面尚未加载完成');
       const pageImage = document.createElement('img');
       const marks = source.querySelectorAll<HTMLElement>('.scv-pdf-highlight');
+      const card = source.closest<HTMLElement>('[data-scv-node-id]');
+      const lines = pdfInk.get(card?.dataset.scvNodeId || '')?.filter(stroke => stroke.page === Number(page.dataset.page));
       let bitmap = page;
-      if (marks.length) {
+      if (marks.length || lines?.length) {
         // Compose highlights on a copy, leaving the reader and the original PDF untouched.
         bitmap = document.createElement('canvas');
         bitmap.width = page.width; bitmap.height = page.height;
@@ -49,6 +67,14 @@ export async function canvasPng(scene: CanvasScene, world: HTMLElement, signal: 
           context.fillRect(parseFloat(left) * page.width / 100, parseFloat(top) * page.height / 100,
             parseFloat(width) * page.width / 100, parseFloat(height) * page.height / 100);
         }
+        if (lines?.length) {
+          const box = source.querySelector<SVGSVGElement>('.scv-pdf-ink-layer')?.viewBox.baseVal;
+          if (!box?.width || !box.height) throw new Error('PDF 手写批注尚未加载完成');
+          context.globalAlpha = 1; context.globalCompositeOperation = 'source-over';
+          context.scale(page.width / box.width, page.height / box.height);
+          context.lineCap = context.lineJoin = 'round';
+          for (const line of lines) paintStroke(context, line);
+        }
       }
       pageImage.src = bitmap.toDataURL('image/png');
       pageImage.style.cssText = 'display:block;width:100%;height:100%;object-fit:contain;min-width:0;min-height:0';
@@ -59,7 +85,7 @@ export async function canvasPng(scene: CanvasScene, world: HTMLElement, signal: 
       addresses.set(target, address);
     } else {
       for (const child of source.childNodes) {
-        if (child instanceof Element && child.matches('.scv-ink-layer,.scv-ink-draft,.scv-pdf-controls,.scv-pdf-open,.scv-pdf-annotate,.scv-pdf-preview ~ .scv-pdf-failure')) continue;
+        if (child instanceof Element && child.matches('.scv-ink-layer,.scv-ink-draft,.scv-pdf-controls,.scv-pdf-open,.scv-pdf-annotate,.scv-pdf-ink-toggle,.scv-pdf-ink-tools,.scv-pdf-preview ~ .scv-pdf-failure')) continue;
         target.append(child instanceof Element ? copyTree(child) : child.cloneNode(true));
       }
     }
@@ -125,23 +151,7 @@ export async function canvasPng(scene: CanvasScene, world: HTMLElement, signal: 
     context.lineCap = context.lineJoin = 'round';
     for (const source of strokes) {
       // Offset before converting to Path2D to keep subpixel precision far from the origin.
-      const stroke = translateStroke(source, offsetX, offsetY);
-      if (stroke.pressure) {
-        context.fillStyle = stroke.color;
-        context.fill(new Path2D(pressurePath(stroke)));
-        continue;
-      }
-      // Path2D can discard zero-length segments even when the SVG paints round caps.
-      if (stroke.points.length === 2) {
-        context.beginPath();
-        context.arc(stroke.points[0], stroke.points[1], stroke.width / 2, 0, 2 * Math.PI);
-        context.fillStyle = stroke.color;
-        context.fill();
-        continue;
-      }
-      context.strokeStyle = stroke.color;
-      context.lineWidth = stroke.width;
-      context.stroke(new Path2D(inkPath(stroke)));
+      paintStroke(context, translateStroke(source, offsetX, offsetY));
     }
   }
   return new Promise((resolve, reject) => {

@@ -1,11 +1,17 @@
 import { rangeCache, renderPage, withPreviewSlot, type PdfPageView } from './pdf-page';
 import { PDF_ZOOMS as ZOOMS } from './pdf-progress';
 import { pdfAnnotationView, type PdfAnnotationAccess } from './pdf-annotation-view';
+import { createPdfInkView, type PdfInkAccess } from './pdf-ink-view';
 import type { PdfAnnotation, PdfProgress } from './types';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const OPEN_PATH = 'M8 4H4v12h12v-4M11 3h6v6M17 3 9 11';
-type ReadingPosition = { initial?: PdfProgress; changed: (progress: PdfProgress) => void; annotations?: PdfAnnotationAccess };
+type ReadingPosition = {
+  initial?: PdfProgress;
+  changed: (progress: PdfProgress) => void;
+  annotations?: PdfAnnotationAccess;
+  ink?: PdfInkAccess;
+};
 
 function icon(doc: Document, path: string) {
   const svg = doc.createElementNS(SVG_NS, 'svg');
@@ -90,6 +96,9 @@ export function mountPdfCardPreview(target: HTMLElement, url: string, signal: Ab
   annotate.append(icon(doc, 'M3 4h14v10H9l-4 3v-3H3zM6 7.5h8M6 10.5h5'));
   const annotations = position?.annotations && pdfAnnotationView(sheet, annotate, signal, position.annotations, () => current, locate);
   if (annotations) bindPdfClick(annotate, signal, annotations.show);
+  const ink = position?.ink && createPdfInkView(target, reader, sheet, position.ink, signal,
+    () => !!current && !request && !signal.aborted, resizeForInk);
+  if (ink) bindPdfClick(ink.toggle, signal, ink.enter);
   const failure = doc.createElement('div'); failure.className = 'scv-pdf-failure';
   const message = doc.createElement('p'); message.className = 'scv-preview-message'; message.setAttribute('role', 'status');
   const retry = doc.createElement('button'); retry.type = 'button'; retry.className = 'scv-button'; retry.textContent = '重试';
@@ -152,6 +161,20 @@ export function mountPdfCardPreview(target: HTMLElement, url: string, signal: Ab
     }, 160);
   }
   const resize = new ResizeObserver(layout);
+  // Adding the pen toolbar changes the fit scale. Keep the same point in
+  // the middle of a zoomed page when switching into and out of handwriting.
+  function resizeForInk(change: () => void) {
+    const old = sheet.getBoundingClientRect(), area = reader.getBoundingClientRect();
+    change();
+    if (!shown || !old.width || !old.height || signal.aborted) return;
+    const x = (area.x + area.width / 2 - old.x) / old.width;
+    const y = (area.y + area.height / 2 - old.y) / old.height;
+    layout();
+    const rect = sheet.getBoundingClientRect(), box = reader.getBoundingClientRect();
+    if (!zoom || !box.width || !box.height) return;
+    reader.scrollLeft += (rect.x + rect.width * x - box.x - box.width / 2) * reader.offsetWidth / box.width;
+    reader.scrollTop += (rect.y + rect.height * y - box.y - box.height / 2) * reader.offsetHeight / box.height;
+  }
   async function locate(item: PdfAnnotation) {
     if (signal.aborted || item.page > total) return;
     turn(item.page);
@@ -172,6 +195,7 @@ export function mountPdfCardPreview(target: HTMLElement, url: string, signal: Ab
   }
   function changeZoom(index: number, client?: {x:number; y:number}) {
     if (!shown || signal.aborted || index < 0 || index >= ZOOMS.length || index === zoom) return;
+    ink?.cancel();
     const box = reader.getBoundingClientRect(), old = sheet.getBoundingClientRect();
     const x = client?.x ?? box.x + box.width / 2, y = client?.y ?? box.y + box.height / 2;
     const fx = (x - old.x) / old.width, fy = (y - old.y) / old.height;
@@ -185,6 +209,7 @@ export function mountPdfCardPreview(target: HTMLElement, url: string, signal: Ab
   }
   function turn(pageNumber: number) {
     if (signal.aborted || pageNumber < 1 || total && pageNumber > total) return;
+    ink?.cancel();
     cancelRefinement(); request?.abort(); request = undefined;
     wanted = pageNumber; failure.remove(); updateControls();
     if (current === pageNumber) { target.setAttribute('aria-busy', 'false'); return; }
@@ -204,8 +229,10 @@ export function mountPdfCardPreview(target: HTMLElement, url: string, signal: Ab
       previousPage = shown; shown = page; current = wanted = page.pageNumber; total = page.pages;
       sheet.replaceChildren(page.canvas, page.textLayer);
       annotations?.refresh();
+      ink?.refresh(page);
       if (!reader.parentNode) {
         target.replaceChildren(reader, controls);
+        if (ink) target.append(ink.toggle, ink.tools);
         if (annotations) target.append(annotate);
         if (open) target.append(opener);
         resize.observe(reader);
@@ -232,6 +259,7 @@ export function mountPdfCardPreview(target: HTMLElement, url: string, signal: Ab
   }, {signal});
   let lastWheel = -Infinity;
   reader.addEventListener('wheel', event => {
+    if (ink?.drawing) { event.preventDefault(); event.stopPropagation(); return; }
     if (event.ctrlKey || event.metaKey) {
       event.preventDefault(); event.stopPropagation();
       if (event.deltaY && event.timeStamp - lastWheel >= 70) {
@@ -285,7 +313,11 @@ export function mountPdfCardPreview(target: HTMLElement, url: string, signal: Ab
   else { observer = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting)) start(); }, {rootMargin:'120px'}); observer.observe(target); }
   return {
     page: () => current || position?.initial?.page || 1,
-    refreshAnnotations: annotations?.refresh,
+    refreshAnnotations() {
+      annotations?.refresh();
+      if (shown) ink?.refresh(shown);
+    },
+    cancelInk: ink?.cancel,
     async prepareExport(): Promise<void> {
       if (!current && !loading) start();
       await loading;

@@ -34,6 +34,7 @@ type NodeView = {
   openPdf?: () => void;
   editingPdf?: string;
   refreshAnnotations?: () => void;
+  cancelPdfInk?: () => void;
   preparePdf?: () => Promise<void>;
   cleanup?: () => void;
   markdownCleanup?: () => void;
@@ -62,10 +63,14 @@ function svg<K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string,
   return result;
 }
 function clone(scene: CanvasScene): CanvasScene { return structuredClone(scene); }
-// setInkStrokes replaces the scene extension. Share it between history entries
-// so a long drawing is not duplicated in memory for every undo step.
-function historySnapshot({jsonCanvas, ...scene}: CanvasScene): CanvasScene {
-  return { ...structuredClone(scene), ...(jsonCanvas && {jsonCanvas}) };
+// Both canvas ink and PDF strokes are immutable after commit. Share those
+// arrays across undo steps instead of copying all point samples on each edit.
+function historySnapshot({jsonCanvas, nodes, ...scene}: CanvasScene): CanvasScene {
+  return { ...structuredClone(scene), ...(jsonCanvas && {jsonCanvas}), nodes: nodes.map(item => {
+    if (item.kind !== 'file' || !item.pdfInk) return structuredClone(item);
+    const {pdfInk, ...card} = item;
+    return { ...structuredClone(card), pdfInk };
+  }) };
 }
 function uid(prefix: string): string { return `${prefix}-${newCanvasId()}`; }
 function editing(target: EventTarget | null): boolean {
@@ -136,7 +141,7 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
     if (replaceNodeId && file?.kind !== 'file') return;
     const identity = () => {
       const current = replaceNodeId ? node(replaceNodeId) : undefined;
-      if (current?.kind === 'file') return JSON.stringify([scene?.id, current.file, current.unresolved, current.pdfAnnotations]);
+      if (current?.kind === 'file') return JSON.stringify([scene?.id, current.file, current.unresolved, current.pdfAnnotations, current.pdfInk]);
     };
     const original = identity();
     const valid = () => {
@@ -148,9 +153,9 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
       pendingMediaReplace = replaceNodeId ? {id:replaceNodeId, valid} : undefined;
       mediaInput.multiple = !replaceNodeId; mediaInput.click();
     };
-    if (file?.kind !== 'file' || !file.pdfAnnotations?.length) return choose();
+    if (file?.kind !== 'file' || (!file.pdfAnnotations?.length && !file.pdfInk?.length)) return choose();
     const dialog = canvasDialog(root.ownerDocument.body, '替换带批注的 PDF', nodeViews.get(file.id)?.mediaLifetime?.signal);
-    dialog.status.textContent = '替换后会移除这张卡片的 ' + file.pdfAnnotations.length + ' 条批注。要保留批注，可以将新附件添加为另一张卡片。';
+    dialog.status.textContent = '替换后会移除这张卡片的批注和手写笔迹。要保留批注，可以将新附件添加为另一张卡片。';
     const buttons = el('div', 'scv-dialog-buttons');
     const cancel = dialog.button('取消', dialog.close);
     buttons.append(cancel, dialog.button('继续替换', () => { dialog.close(); choose(); }));
@@ -227,6 +232,7 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
   let textSession: { id: string; checkpointed: boolean; before: CanvasScene } | undefined;
   let wheelTimer: ReturnType<typeof setTimeout> | undefined;
   let closeDialog: (() => void) | undefined;
+  let exitPdfInk: (() => void) | undefined;
   let closeMenu: (() => void) | undefined;
   let clipboard: { nodes: CanvasNode[]; edges: CanvasEdge[] } | undefined;
   let pasteOffset = 0;
@@ -248,6 +254,7 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
     onMode(active) {
       help.textContent = active ? '空格拖动平移 · Ctrl+滚轮缩放 · 橡皮擦除整笔 · Esc 完成' : defaultHelp;
       if (active) {
+        exitPdfInk?.();
         cancelGesture(); finishNotes(); finishDocumentEditors(); closeMenu?.();
         connectMode = boxMode = false; connectFrom = undefined;
         connect.setAttribute('aria-pressed', 'false'); marqueeMode.setAttribute('aria-pressed', 'false');
@@ -545,6 +552,7 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
     view.editingPdf = undefined;
     view.signature = signature; view.mediaLifetime?.abort(); view.mediaLifetime = new AbortController();
     view.refreshAnnotations = undefined;
+    view.cancelPdfInk = undefined;
     const { signal } = view.mediaLifetime;
     view.repairMedia = undefined; view.externalUrl = undefined; view.openPdf = undefined; view.preparePdf = undefined;
     target.replaceChildren(); target.removeAttribute('aria-busy');
@@ -601,14 +609,45 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
         view.openPdf = open;
         if (state === 'available') {
           const thumbnail = el('div', 'scv-pdf-holder'); target.append(thumbnail);
+          const writable = () => !readOnly() && !signal.aborted && !disposed && scene?.id === boardId && nodeViews.get(item.id) === view;
           preview = mountPdfCardPreview(thumbnail, url, signal, open, {
             initial: item.pdfProgress,
+            ink: {
+              writable,
+              read() {
+                const card = node(item.id);
+                if (card?.kind === 'file' && card.file === item.file) return card.pdfInk;
+              },
+              activate(exit) {
+                if (!writable() || gesture || closeDialog || ink.active) return false;
+                exitPdfInk?.(); exitPdfInk = exit;
+                connectMode = boxMode = false; connectFrom = undefined;
+                connect.setAttribute('aria-pressed', 'false'); marqueeMode.setAttribute('aria-pressed', 'false');
+                finishNotes(); finishDocumentEditors(); closeMenu?.();
+                selected.clear(); selectNode(item.id); return true;
+              },
+              deactivate(exit) { if (exitPdfInk === exit) exitPdfInk = undefined; },
+              error: message => setStatus(message, 'error'),
+              save(strokes) {
+                const card = node(item.id);
+                if (!scene || !writable() || gesture || card?.kind !== 'file' || card.file !== item.file) {
+                  throw new Error('画布已变化，未保存这笔手写批注');
+                }
+                const next = { ...card };
+                if (strokes.length) next.pdfInk = strokes;
+                else delete next.pdfInk;
+                const updated = { ...scene, nodes: scene.nodes.map(value => value === card ? next : value) };
+                normalizeScene(updated);
+                textSession = undefined; checkpoint(scene); scene = updated;
+                view.refreshAnnotations?.(); emit();
+              },
+            },
             annotations: {
               read() {
                 const current = node(item.id);
                 return current?.kind === 'file' && current.file === item.file ? current.pdfAnnotations ?? [] : [];
               },
-              writable: () => !readOnly() && !signal.aborted && !disposed && scene?.id === boardId && nodeViews.get(item.id) === view,
+              writable,
               editing(closed) {
                 view.editingPdf = item.file;
                 void closed.then(() => {
@@ -654,6 +693,7 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
             },
           });
           view.refreshAnnotations = preview.refreshAnnotations;
+          view.cancelPdfInk = preview.cancelInk;
         } else {
           const retryOpen = btn('暂时无法确认附件，点击打开');
           retryOpen.addEventListener('click', open, { signal }); target.append(retryOpen);
@@ -926,6 +966,7 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
       event.preventDefault(); if (window.siyuan?.config?.readonly || window.siyuan?.isPublish || !scene) { setStatus('工作空间为只读，设置未保存', 'error'); return; }
       const before = clone(scene); finishDocumentEditors(); finishNotes();
       scene.settings = { ...scene.settings, snapToGrid: controls.get('snapToGrid')!.checked, snapToObjects: controls.get('snapToObjects')!.checked, readOnly: controls.get('readOnly')!.checked };
+      for (const view of nodeViews.values()) view.refreshAnnotations?.();
       closeDialog?.(); updateViewport(); updateSelection(); commit(before);
     }, { signal: controller.signal });
     panel.addEventListener('keydown', event => { if (event.key === 'Escape') { event.preventDefault(); closeDialog?.(); } event.stopPropagation(); }, { signal: controller.signal });
@@ -1276,6 +1317,14 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
     clearTimeout(wheelTimer); wheelTimer = setTimeout(emit, 180);
   }, { passive: false, signal: lifetime.signal });
   root.addEventListener('keydown', event => {
+    if (event.target instanceof Element && event.target.closest('.scv-pdf-inking') &&
+        ['Delete', 'Backspace'].includes(event.key)) {
+      event.preventDefault(); event.stopPropagation(); return;
+    }
+    if (exitPdfInk && !closeDialog && event.key === 'Escape' &&
+        event.target instanceof Element && !event.target.closest('.scv-navigation,.scv-native-editor,.scv-note-text')) {
+      event.preventDefault(); event.stopPropagation(); exitPdfInk(); stage.focus({preventScroll:true}); return;
+    }
     if (event.target instanceof Element && event.target.closest('.scv-pdf-preview')) {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'c' && window.getSelection()?.toString()) {
         event.stopPropagation(); return;
@@ -1317,7 +1366,10 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
     else if (event.key === 'Escape') { closeMenu?.(); finishNotes(); finishDocumentEditors(); cancelGesture(); connectFrom = undefined; connectMode = false; boxMode = false; connect.setAttribute('aria-pressed', 'false'); marqueeMode.setAttribute('aria-pressed', 'false'); updateSelection(); }
   }, { capture: true, signal: lifetime.signal });
   window.addEventListener('keyup', event => { if (event.key === ' ') { space = false; stage.classList.remove('scv-space-pan'); } }, { signal: lifetime.signal });
-  window.addEventListener('blur', () => { space = false; stage.classList.remove('scv-space-pan'); ink.cancel(); cancelGesture(); }, { signal: lifetime.signal });
+  window.addEventListener('blur', () => {
+    space = false; stage.classList.remove('scv-space-pan'); ink.cancel(); cancelGesture();
+    for (const view of nodeViews.values()) view.cancelPdfInk?.();
+  }, { signal: lifetime.signal });
   root.addEventListener('focusin', event => {
     if (!(event.target instanceof HTMLTextAreaElement)) return;
     const id = event.target.closest<HTMLElement>('.scv-node')?.dataset.scvNodeId;
@@ -1381,7 +1433,7 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
   stage.addEventListener('contextmenu', showContext, { signal: lifetime.signal });
 
   for (const tool of [addDoc, addNote, addLink, addMedia, addExistingImages, group, templates, importChildren, importFile, boardNew, openCanvas, connect, marqueeMode]) {
-    tool.addEventListener('click', ink.exit, { signal: lifetime.signal });
+    tool.addEventListener('click', () => { ink.exit(); exitPdfInk?.(); }, { signal: lifetime.signal });
   }
   boardSelect.addEventListener('change', () => invoke(() => options.onChooseBoard(boardSelect.value)), { signal: lifetime.signal });
   followChildren.addEventListener('click', () => { if (options.onFollowChildren) invoke(options.onFollowChildren); }, { signal: lifetime.signal });

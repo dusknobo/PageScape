@@ -329,7 +329,7 @@ function pdfFixture(paddingBytes = 0) {
 
     await board.getByRole('button', {name:'手写', exact:true}).click();
     await board.getByRole('button', {name:'紫色笔迹'}).click();
-    await board.getByLabel('笔迹粗细').fill('6');
+    await board.getByLabel('笔迹粗细', {exact:true}).fill('6');
     const box = await preview.boundingBox();
     const session = await context.newCDPSession(board);
     const pen = (type, dx, dy) => session.send('Input.dispatchMouseEvent', {
@@ -591,6 +591,181 @@ function pdfFixture(paddingBytes = 0) {
     await concurrent.evaluate(() => editor.dispose());
     await concurrent.close();
     report.passed.push('An annotation draft survives remote progress changes and does not overwrite a concurrent note');
+
+    // Write over one page in an inline board. The same attachment on a
+    // second card and the canvas-wide hand drawing layer must stay untouched.
+    const paths = (tab, id = 'visible') => card(tab, id).locator('.scv-pdf-sheet svg.scv-pdf-ink-layer > path');
+    const paper = tab => card(tab, 'visible').locator('canvas.scv-pdf-page').boundingBox();
+    const ink = tab => tab.evaluate(() => edits.at(-1)?.nodes[0].pdfInk || []);
+    const inkBoard = await openBoard('pdf-ink', true, 400);
+    await reading(inkBoard, 'visible', 1, 1);
+    await reading(inkBoard, 'later', 1, 1);
+    const inkCard = card(inkBoard, 'visible');
+    await pdfTool(inkBoard, 'ink-toggle');
+    const active = () => inkCard.locator('.scv-pdf-ink-toggle').getAttribute('aria-pressed');
+    assert.equal(await active(), 'true');
+    const surface = inkCard.locator('.scv-pdf-ink-surface');
+    // The ResizeObserver re-fits the PDF when entering and leaving ink mode.
+    const waitForFit = () => inkBoard.waitForFunction(() => {
+      const reader = document.querySelector('[data-scv-node-id="visible"] .scv-pdf-preview');
+      const canvas = reader.querySelector('canvas');
+      return Math.abs(canvas.clientHeight - Math.min(reader.clientHeight, reader.clientWidth * .75)) < 1;
+    }, undefined, {timeout:5000});
+    await waitForFit();
+    await inkBoard.keyboard.press('Delete');
+    assert.equal(await inkBoard.locator('.scv-node').count(), 2, 'Delete in PDF ink mode must not remove the card');
+    const sheetStart = await paper(inkBoard);
+    const mouseLine = async cancel => {
+      const {x,y,width,height} = sheetStart;
+      await inkBoard.mouse.move(x + width * .2, y + height * .38);
+      await inkBoard.mouse.down();
+      await inkBoard.mouse.move(x + width * .45, y + height * .38, {steps:8});
+      if (cancel) await surface.evaluate(el => el.dispatchEvent(new PointerEvent('pointercancel',
+        {pointerId:window.strokePointer, pointerType:'mouse', bubbles:true, isPrimary:true})));
+      await inkBoard.mouse.up();
+    };
+    await surface.evaluate(el => el.addEventListener('pointerdown', e => { window.strokePointer = e.pointerId; }, {once:true}));
+    await mouseLine(true);
+    assert.deepEqual(await ink(inkBoard), []);
+    assert.equal(await paths(inkBoard).count(), 0, 'A cancelled gesture must discard its draft');
+    await mouseLine(false);
+    const [lineStroke] = await ink(inkBoard);
+    assert.equal(lineStroke.page, 1);
+    assert.equal(lineStroke.pressure, undefined);
+    // The fixture has a 4:3 landscape page. Both axes use the long side as unit.
+    assert.ok(Math.abs(lineStroke.points[0] - 200) < 4 && Math.abs(lineStroke.points[1] - 285) < 4, JSON.stringify({sheetStart,stroke:lineStroke}));
+    const checkLine = async tab => {
+      assert.equal(await paths(tab).count(), 1);
+      const sheet = await paper(tab), line = await paths(tab).evaluate(el => el.getBoundingClientRect().toJSON());
+      assert.ok(Math.abs(line.x - sheet.x - .2 * sheet.width) < 2, 'Page-relative start position');
+      assert.ok(Math.abs(line.right - sheet.x - .45 * sheet.width) < 2, 'Page-relative end position');
+      assert.ok(Math.abs(line.y - sheet.y - .38 * sheet.height) < 2, 'Page-relative vertical position');
+      assert.equal(await paths(tab, 'later').count(), 0);
+      assert.equal(await tab.locator('.scv-ink-layer path').count(), 0);
+      assert.deepEqual(await tab.evaluate(() => opened), []);
+    };
+    await checkLine(inkBoard);
+    await pdfTool(inkBoard, 'zoom-in');
+    await reading(inkBoard, 'visible', 1, 1.25);
+    await checkLine(inkBoard);
+    await pdfTool(inkBoard, 'zoom-in');
+    await pdfTool(inkBoard, 'zoom-in');
+    await reading(inkBoard, 'visible', 1, 2);
+    const zoomed = await paper(inkBoard);
+    assert.ok(zoomed.width > sheetStart.width);
+    await pdfTool(inkBoard, 'ink-pan');
+    const readerBox = await inkCard.locator('.scv-pdf-preview').boundingBox();
+    const centerX = readerBox.x + readerBox.width / 2, centerY = readerBox.y + readerBox.height / 2;
+    await inkBoard.mouse.move(centerX, centerY);
+    await inkBoard.mouse.down();
+    await inkBoard.mouse.move(centerX - 18, centerY - 14, {steps:5});
+    await inkBoard.mouse.up();
+    const scrolled = await paper(inkBoard);
+    assert.ok(scrolled.x < zoomed.x - 10, 'Pan only the zoomed PDF');
+    await checkLine(inkBoard);
+    await pdfTool(inkBoard, 'ink-pen');
+    await inkBoard.mouse.click(centerX, centerY);
+    const dot = (await ink(inkBoard))[1];
+    assert.equal(dot.page, 1);
+    assert.ok(Math.abs(dot.points[0] - (centerX - scrolled.x) / scrolled.width * 1000) < 4);
+    assert.ok(Math.abs(dot.points[1] - (centerY - scrolled.y) / scrolled.width * 1000) < 4);
+    await inkBoard.keyboard.press('Control+z');
+    await checkLine(inkBoard);
+    await pdfTool(inkBoard, 'fit');
+    // A keyboard page turn can interrupt a captured pointer. The unfinished
+    // stroke belongs on neither page, even if the pen lifts on page two.
+    await inkBoard.mouse.move(centerX, centerY);
+    await inkBoard.mouse.down();
+    await inkBoard.mouse.move(centerX + 10, centerY + 15);
+    await inkBoard.keyboard.press('PageDown');
+    await reading(inkBoard, 'visible', 2, 1);
+    await inkBoard.mouse.up();
+    assert.deepEqual(await ink(inkBoard), [lineStroke]);
+    assert.equal(await active(), 'true');
+    assert.equal(await paths(inkBoard).count(), 0);
+    report.passed.push('Page ink survives zoom and pan, hides on another page, and ignores cancelled strokes');
+
+    const stylus = await context.newCDPSession(inkBoard);
+    const pageTwo = await paper(inkBoard);
+    const sample = (type, fraction, force) => stylus.send('Input.dispatchMouseEvent', {
+      type, pointerType:'pen', button:'left', buttons:type === 'mouseReleased' ? 0 : 1, force,
+      x:pageTwo.x + fraction * pageTwo.width, y:pageTwo.y + .59 * pageTwo.height,
+    });
+    await sample('mousePressed', .2, .15);
+    await sample('mouseMoved', .3, .55);
+    await sample('mouseMoved', .45, .95);
+    await sample('mouseReleased', .45, 0);
+    await stylus.detach();
+    const bothPages = await ink(inkBoard);
+    assert.deepEqual(bothPages.map(stroke => stroke.page), [1,2]);
+    const penStroke = bothPages[1];
+    assert.equal(penStroke.pressure.length * 2, penStroke.points.length);
+    assert.ok(penStroke.pressure[0] < 50 && penStroke.pressure.at(-1) > 230);
+    const outline = await paths(inkBoard).getAttribute('d');
+    assert.ok(await paths(inkBoard).evaluate(el => getComputedStyle(el).fill !== 'none'));
+    await pdfTool(inkBoard, 'prev', 1);
+    await checkLine(inkBoard);
+    await pdfTool(inkBoard, 'ink-eraser');
+    await mouseLine(false);
+    assert.deepEqual(await ink(inkBoard), [penStroke], 'Erasing page one must preserve page two');
+    await pdfTool(inkBoard, 'ink-done');
+    assert.equal(await active(), 'false');
+    await waitForFit();
+    const stepHistory = name => inkBoard.getByRole('button', {name, exact:true}).click();
+    await stepHistory('撤销');
+    await checkLine(inkBoard);
+    await stepHistory('重做');
+    assert.equal(await paths(inkBoard).count(), 0);
+    await stepHistory('撤销');
+    const inkScene = await inkBoard.evaluate(() => { editor.dispose(); return edits.at(-1); });
+    await inkBoard.close();
+    assert.deepEqual(inkScene.nodes[0].pdfInk, bothPages);
+    assert.equal(inkScene.nodes[1].pdfInk, undefined);
+    assert.deepEqual(inkScene.viewport, {x:20, y:15, zoom:1});
+    report.passed.push('Stylus pressure is per page and erasing, undoing and redoing affects just the intended page');
+
+    // Reopen from serialized data at another board zoom and card location.
+    inkScene.viewport.zoom = .85;
+    inkScene.nodes[0].x += 20;
+    inkScene.nodes[0].y += 75;
+    const reopened = await openBoard('pdf-ink', false, 400, inkScene);
+    await reading(reopened, 'visible', 1, 1);
+    await reading(reopened, 'later', 1, 1);
+    await checkLine(reopened);
+    assert.equal(await reopened.evaluate(() => edits.length), 0);
+    await pdfTool(reopened, 'ink-toggle');
+    await reopened.keyboard.press('Escape');
+    assert.equal(await card(reopened,'visible').locator('.scv-pdf-ink-toggle').getAttribute('aria-pressed'), 'false');
+    await checkLine(reopened);
+    await pdfTool(reopened, 'next', 2);
+    assert.equal(await paths(reopened).getAttribute('d'), outline);
+    await pdfTool(reopened, 'prev', 1);
+    await checkLine(reopened);
+    const inkTools = reopened.getByRole('button', {name:/^(更多工具|收起工具)$/});
+    if (await inkTools.getAttribute('aria-expanded') !== 'true') await inkTools.click();
+    const inkPng = reopened.waitForEvent('download', {timeout:15000});
+    await reopened.getByRole('button', {name:'导出 PNG', exact:true}).click();
+    const png = await fs.readFile(await (await inkPng).path());
+    const raster = await reopened.evaluate(async url => {
+      const image = new Image(); image.src = url; await image.decode();
+      const canvas = document.createElement('canvas'); canvas.width = image.width; canvas.height = image.height;
+      const ctx = canvas.getContext('2d'); ctx.drawImage(image,0,0);
+      const {data} = ctx.getImageData(0,0,image.width,image.height);
+      const rows = [], counts = [0,0];
+      for (let i = 0; i < data.length; i += 4) {
+        // Distinguish the #dc3545 pen from the fixture's pure red rectangle.
+        if (data[i] > 195 && data[i] < 248 && data[i+1] > 40 && data[i+1] < 145 && data[i+2] - data[i+1] > 5) {
+          counts[Number(i / 4 % image.width >= image.width / 2)]++;
+          rows.push(Math.floor(i / 4 / image.width));
+        }
+      }
+      return {counts, span:rows.at(-1)-rows[0]};
+    }, 'data:image/png;base64,' + png.toString('base64'));
+    assert.ok(raster.counts[0] > 20 && !raster.counts[1] && raster.span < 25, 'PNG must only include the first stroke on the first card: ' + JSON.stringify(raster));
+    assert.deepEqual(await reopened.evaluate(() => { editor.dispose(); return opened; }), []);
+    await reopened.close();
+    report.passed.push('Standalone PDF restores inline page ink and PNG contains only the visible page on the annotated card');
+
     await page.evaluate(() => {
       const target = document.createElement('div'); target.id = 'oversize'; target.className = 'card scv-pdf-holder';
       document.getElementById('root').prepend(target); window.hugeAbort = new AbortController();

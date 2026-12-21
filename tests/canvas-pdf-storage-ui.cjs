@@ -36,6 +36,7 @@ let kramdown = ';;;PageScape/canvas-document\n' + JSON.stringify({ format: 'siyu
 const content = () => kramdown.split('\n')[1];
 const progress = () => JSON.parse(content()).scene.nodes.map(node => node.pdfProgress);
 const annotations = () => JSON.parse(content()).scene.nodes.map(node => node.pdfAnnotations);
+const pageInk = () => JSON.parse(content()).scene.nodes.map(node => node.pdfInk);
 const errors = [];
 let writes = 0, afterRead;
 async function serve(route) {
@@ -114,6 +115,7 @@ async function serve(route) {
     const card = id => page.locator(`[data-scv-node-id="${id}"]`);
     const dialog = page.getByRole('dialog');
     const list = page.locator('.scv-pdf-annotation-list');
+    const paths = id => card(id).locator('.scv-pdf-sheet svg.scv-pdf-ink-layer > path');
     return {
       async check(id, { page: number, scale }) {
         const reader = card(id).locator('.scv-pdf-preview');
@@ -141,6 +143,28 @@ async function serve(route) {
         const edit = list.getByRole('button', { name: '编辑', exact: true });
         assert.equal(await edit.isVisible() && await edit.isEnabled(), !readonly, 'Respect the current workspace permissions');
         await list.getByRole('button', { name: '定位', exact: true }).click();
+      },
+      async draw(id, dy) {
+        assert.equal(await card(id).locator('.scv-pdf-ink-toggle').getAttribute('aria-pressed'), 'true');
+        const reader = await card(id).locator('.scv-pdf-preview').boundingBox();
+        const x = reader.x + reader.width / 2, y = reader.y + reader.height / 2;
+        await page.mouse.move(x - 50, y);
+        await page.mouse.down();
+        await page.mouse.move(x + 40, y + dy, { steps: 8 });
+        await page.mouse.up();
+        await paths(id).waitFor({ state: 'visible' });
+        const d = await paths(id).getAttribute('d');
+        assert.ok(d);
+        return d;
+      },
+      async checkInk(id, expected) {
+        if (expected.length) await paths(id).first().waitFor({ state: 'visible' });
+        assert.deepEqual(await paths(id).evaluateAll(items => items.map(p => p.getAttribute('d'))), expected);
+        if (readonly) {
+          await card(id).locator('.scv-pdf-preview').hover();
+          const toggle = card(id).locator('.scv-pdf-ink-toggle');
+          assert.ok(!await toggle.isVisible() || await toggle.isDisabled(), 'A read-only reader must not enable handwriting');
+        }
       },
       async saved() {
         await page.waitForFunction(() => document.querySelector('.scv-status')?.textContent === '已保存' && !sessionStorage.length);
@@ -240,7 +264,79 @@ async function serve(route) {
     await editor.close();
     assert.deepEqual(progress(), [third, start]);
     assert.deepEqual(annotations(), [marks, undefined], 'Jumping to a note changes only reading progress');
+
+    // Exercise the distributed plugin with two cards sharing one attachment.
+    // No ink can travel via browser state between these isolated clients.
+    const writer = await open({ inline: true });
+    await writer.check('a', third); await writer.check('b', start);
+    const inkPeer = await open();
+    await inkPeer.check('a', third);
+    await inkPeer.checkInk('a', []);
+    await writer.press('a', 'ink-toggle');
+    const onThird = await writer.draw('a', 25);
+    await writer.saved();
+    const [firstInk, otherInk] = pageInk();
+    assert.equal(otherInk, undefined);
+    assert.equal(firstInk.length, 1);
+    assert.equal(firstInk[0].page, 3);
+    assert.ok(firstInk[0].points.length >= 4);
+    assert.ok(firstInk[0].points.every(n => Number.isFinite(n) && n >= 0 && n <= 1000));
+    assert.deepEqual(progress(), [third, start]);
+    // With unchanged page and zoom the existing reader must still repaint.
+    const writesBeforeRefresh = writes;
+    await inkPeer.refresh();
+    await inkPeer.checkInk('a', [onThird]);
+    await inkPeer.close();
+    assert.equal(writes, writesBeforeRefresh, 'Refreshing PDF ink should not write it back');
+    await writer.press('a', 'prev', 2);
+    await writer.checkInk('a', []);
+    const onSecond = await writer.draw('a', -25);
+    assert.notEqual(onSecond, onThird);
+    await writer.press('a', 'ink-done');
+    await writer.press('b', 'next', 2);
+    await writer.checkInk('b', []);
+    await writer.saved();
+    await writer.close();
+    const [both, untouched] = pageInk();
+    assert.deepEqual(both.map(line => line.page).sort(), [2, 3]);
+    assert.deepEqual(both.filter(line => line.page === 3), firstInk, 'A stroke on page 2 must not change page 3');
+    assert.equal(untouched, undefined);
+    assert.deepEqual(annotations(), [marks, undefined], 'Writing on a PDF must preserve its text annotations');
+    assert.equal(JSON.parse(content()).scene.jsonCanvas?.pagescapeInk, undefined, 'PDF ink must not leak into board ink');
+
+    const beforeInkRead = writes;
+    const inkReader = await open({ readonly: true });
+    await inkReader.check('a', previous);
+    await inkReader.check('b', { page: 2, scale: 1 });
+    await inkReader.checkInk('a', [onSecond]);
+    await inkReader.checkInk('b', []);
+    await inkReader.press('a', 'prev', 1);
+    await inkReader.checkInk('a', []);
+    await inkReader.locatePageNote('a', note);
+    await inkReader.check('a', third);
+    await inkReader.checkInk('a', [onThird]);
+    await inkReader.close();
+    assert.equal(writes, beforeInkRead, 'Reviewing ink in read-only mode must not write to the document');
+
+    const inkEditor = await open();
+    await inkEditor.check('a', previous);
+    await inkEditor.checkInk('a', [onSecond]);
+    await inkEditor.press('a', 'next', 3);
+    await inkEditor.checkInk('a', [onThird]);
+    await inkEditor.press('b', 'ink-toggle');
+    const onOtherCard = await inkEditor.draw('b', 12);
+    await inkEditor.close(); // Closing immediately must flush the new stroke.
+    const [unchanged, secondCard] = pageInk();
+    assert.deepEqual(unchanged, both);
+    assert.equal(secondCard.length, 1);
+    assert.equal(secondCard[0].page, 2);
+    const reopened = await open({ inline: true });
+    await reopened.check('a', third);
+    await reopened.check('b', { page: 2, scale: 1 });
+    await reopened.checkInk('a', [onThird]);
+    await reopened.checkInk('b', [onOtherCard]);
+    await reopened.close();
     assert.deepEqual(errors, []);
-    console.log('PDF document storage passed: concurrent migration, legacy import, per-card autosave, open tab refresh, fresh client, close flush, stale cache, read-only browsing, inline page notes, cross-client annotation navigation');
+    console.log('PDF document storage passed: concurrent migration, legacy import, per-card autosave, open tab refresh, fresh client, close flush, stale cache, read-only browsing, inline page notes, cross-client annotation navigation, per-card and per-page handwriting');
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

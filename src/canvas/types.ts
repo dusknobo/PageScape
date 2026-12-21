@@ -1,5 +1,6 @@
 import type { DocInfo, NoteChange, PreviewData } from '../types';
 import type { App } from 'siyuan';
+import type { InkStroke } from './ink';
 
 export interface Point { x: number; y: number }
 export interface CanvasViewport extends Point { zoom: number }
@@ -21,6 +22,8 @@ export interface DocNode extends BaseNode { kind: 'doc'; docId: string; title: s
 export interface CardTitlePresentation { displayTitle?: string; titleHidden?: boolean }
 export interface TextNode extends BaseNode, CardTitlePresentation { kind: 'text'; text: string }
 export interface PdfProgress { page: number; scale: number }
+/** One-based page number. Coordinates and width use the page's longest side as 1000 units. */
+export type PdfInkStroke = InkStroke & { page: number };
 export interface PdfAnnotation {
   id: string;
   page: number;
@@ -36,6 +39,7 @@ export interface FileNode extends BaseNode, CardTitlePresentation {
   unresolved?: boolean;
   pdfProgress?: PdfProgress;
   pdfAnnotations?: PdfAnnotation[];
+  pdfInk?: PdfInkStroke[];
 }
 export interface LinkNode extends BaseNode { kind: 'link'; url: string; title?: string }
 export interface GroupNode extends BaseNode { kind: 'group'; title: string; background?: string; backgroundStyle?: 'cover' | 'ratio' | 'repeat'; collapsed?: boolean }

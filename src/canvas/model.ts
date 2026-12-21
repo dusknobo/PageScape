@@ -2,6 +2,7 @@ import type { CanvasEdge, CanvasNode, CanvasScene, CanvasSettings, NodeColor, No
 import { normalizeCardTags } from './card-tags';
 import { validateInkExtensions } from './ink';
 import { normalizePdfAnnotations } from './pdf-annotations';
+import { normalizePdfInk } from './pdf-ink';
 import { isLocalPdf, normalizePdfProgress } from './pdf-progress';
 
 const SAFE_ID = /^[a-z0-9][a-z0-9_-]{0,127}$/;
@@ -170,6 +171,7 @@ export function normalizeScene(value: unknown): CanvasScene {
   const nodeIds = new Set<string>();
   const nodes = scene.nodes.map((value: unknown): CanvasNode => {
     const node = object(value, '卡片');
+    if (node.pdfInk !== undefined && node.kind !== 'file') throw new Error('手写批注仅支持思源本地 PDF 附件');
     const currentNodeId = nodeId(node.id, '卡片 ID');
     if (nodeIds.has(currentNodeId)) throw new Error(`卡片 ID 重复：${currentNodeId}`);
     nodeIds.add(currentNodeId);
@@ -227,9 +229,11 @@ export function normalizeScene(value: unknown): CanvasScene {
       const localPdf = isLocalPdf(file, node.mediaType, node.unresolved);
       const pdfProgress = localPdf ? normalizePdfProgress(node.pdfProgress) : undefined;
       const pdfAnnotations = normalizePdfAnnotations(node.pdfAnnotations);
-      if (pdfAnnotations) {
+      const pdfInk = normalizePdfInk(node.pdfInk);
+      if (pdfAnnotations || pdfInk) {
         if (!localPdf) throw new Error('PDF 批注仅支持思源本地 PDF 附件，未丢弃批注');
-        totalText += JSON.stringify(pdfAnnotations).length;
+        if (pdfAnnotations) totalText += JSON.stringify(pdfAnnotations).length;
+        if (pdfInk) totalText += JSON.stringify(pdfInk).length;
         checkTextLimit();
       }
       totalText += file.length + (name?.length || 0) + (typeof node.subpath === 'string' ? node.subpath.length : 0);
@@ -240,6 +244,7 @@ export function normalizeScene(value: unknown): CanvasScene {
         ...(node.unresolved === undefined ? {} : {unresolved: node.unresolved}),
         ...(pdfProgress ? {pdfProgress} : {}),
         ...(pdfAnnotations ? {pdfAnnotations} : {}),
+        ...(pdfInk ? {pdfInk} : {}),
       };
     }
     if (node.kind === 'link') {
