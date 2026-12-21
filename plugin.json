@@ -2,7 +2,7 @@
   "name": "PageScape",
   "author": "dusknobo",
   "url": "https://github.com/dusknobo/PageScape",
-  "version": "0.9.4-dev.20261221",
+  "version": "0.9.4",
   "minAppVersion": "3.8.3",
   "backends": [
     "all"
@@ -20,8 +20,8 @@
     "zh-CN": "页境 · PageScape"
   },
   "description": {
-    "default": "Live child-document cards, shared inline Canvas, templates and navigation for SiYuan.",
-    "zh-CN": "让页面展开，让知识相连：子页卡片、共享正文画布、模板与知识导航。"
+    "default": "Live child-document cards and shared canvases with pressure-sensitive drawing and in-card PDF reading for SiYuan.",
+    "zh-CN": "在思源正文中查看自动更新的子页卡片、编辑共享画布、压感手写和阅读 PDF。"
   },
   "readme": {
     "default": "README.en.md",
@@ -41,6 +41,10 @@
     "canvas",
     "画布",
     "whiteboard",
+    "手写",
+    "压感",
+    "drawing",
+    "PDF",
     "knowledge-map"
   ],
   "preview": "preview.png"

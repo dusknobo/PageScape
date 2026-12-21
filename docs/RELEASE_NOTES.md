@@ -1,22 +1,22 @@
-## 画布里的 PDF、图片和网页
+## 画布手写与 PDF 阅读
 
-- **PDF** 可在卡片内翻页。悬停显示箭头，聚焦后也可用方向键或 Page Up、Page Down。点击预览直接打开当前页。导出 PNG 会保留当前页。
-- **图片** 可从「更多工具 → 选择思源已有图片」直接引用。按文件名搜索，单次最多选 20 张，无需再次上传。
-- **网页** 在卡片进入视野后自动加载。本地桌面版使用独立临时会话，浏览器版仍受网站嵌入限制。右键标题可以重载或在外部打开。
-- **标题与标签** 可通过右键菜单设置。便签和附件支持自定义、隐藏或恢复标题。类型和自定义标签显示在标题下方，隐藏标题后仍可按自定义标题搜索。
-
-导入的网页链接也会自动访问。导出 PNG 会显示完整网址，请在分享前检查链接中的私密参数。网站登录和验证码等限制仍然生效。
+- **手写与压感**　在正文或独立画布点「手写」，用鼠标、手指或触控笔画图。支持压感、固定笔宽、整笔擦除和撤销重做。笔迹固定在画布上，翻动 PDF 或移动卡片时留在原位。
+- **卡片内阅读**　拖选 PDF 文字后按 Ctrl+C 复制。用底部按钮翻页或缩放，也可按住 Ctrl 滚动缩放。拖标题移动卡片，点击右上角的打开图标在思源阅读器中打开当前页。选字、拖动和手写不会触发跳转。没有文字层的扫描件无法直接选字。
+- **跨设备续读**　同一个 PDF 可以放在多张卡片里，各自保存页码和缩放比例。等画布显示「已保存」后，通过思源同步画布文档和附件，在另一台设备上打开即可继续阅读。只读画布不会写入进度。
+- **导出**　PNG 保留笔迹和 PDF 当前页。JSON Canvas 使用 PageScape 扩展保留笔迹、压感和阅读进度。
 
 ## 安装与更新
 
-需要思源 3.8.3 或更高版本。在思源「设置 → 集市 → 插件」搜索 **PageScape**。从 0.7.0 可直接更新，已有画布无需迁移。集市索引刷新前，可下载本页的 **package.zip** 并用 **SHA256SUMS** 校验。
+需要思源 3.8.3 或更高版本，画布编辑主要支持桌面端和桌面浏览器。从 0.7.0 或 0.8.0 可直接升级。**请将所有设备上的 PageScape 更新至 v0.9.4 或更高版本后再编辑共享画布**，旧版无法显示笔迹，保存时可能丢失阅读进度。
 
-手动升级前请保存画布并禁用插件，将安装包解压至工作空间的 `data/plugins/PageScape/`，确认 `plugin.json` 位于该目录下，再启用插件。仍在使用 0.6.x 的用户请先阅读[旧版迁移说明](https://github.com/dusknobo/PageScape/blob/v0.8.0/README.md#从-06x-升级)。
+在思源「设置 → 集市 → 插件」搜索 **PageScape**。等待集市索引更新期间，也可下载本页的 **package.zip**，使用 **SHA256SUMS** 校验。手动更新前请保存画布并禁用插件，将安装包解压至工作空间的 `data/plugins/PageScape/`，确认该目录直接包含 `plugin.json` 后启用插件。
 
-感谢 [Issue #1](https://github.com/dusknobo/PageScape/issues/1) 的反馈。更多操作见[使用说明](https://github.com/dusknobo/PageScape/blob/v0.8.0/docs/USAGE.zh-CN.md)。
+[中文使用说明](https://github.com/dusknobo/PageScape/blob/v0.9.4/docs/USAGE.zh-CN.md) · [从 0.6.x 升级](https://github.com/dusknobo/PageScape/blob/v0.9.4/README.md#从-06x-升级)
 
 ## English
 
-Version 0.8.0 adds in-card PDF navigation, references to existing SiYuan images, automatic web previews, customizable note and attachment titles, and searchable tags. Visible web cards contact their sites automatically, including imported links. Browser embedding restrictions still apply. PNG exports include full web addresses.
+Draw on inline or standalone canvases with pressure-sensitive pens, a mouse or touch. Ink stays on the board when you move a card or turn a PDF page. Select and copy PDF text, zoom and turn pages inside cards. Drag the header to move a card or use the top-right button to open the current page in SiYuan’s reader.
 
-Update PageScape in the SiYuan marketplace or download **package.zip**. Version 0.7.0 users can upgrade directly. See the [English guide](https://github.com/dusknobo/PageScape/blob/v0.8.0/README.en.md) for manual installation and migration.
+Each card saves its page and zoom in the canvas document. Sync the document and attachments with SiYuan to resume on another device. **Update all devices to v0.9.4 or later before editing shared boards.** Older versions cannot display ink and may discard reading progress.
+
+Requires SiYuan 3.8.3 or later. Update from the marketplace or download **package.zip**. See the [English guide](https://github.com/dusknobo/PageScape/blob/v0.9.4/README.en.md) for installation instructions.

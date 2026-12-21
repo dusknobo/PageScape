@@ -25,7 +25,7 @@ npm run verify:package
 
 ## 编辑器集成测试
 
-编辑器集成测试默认在 Windows 使用 Microsoft Edge 和端口 `6807` 对应的项目目录 `.test-workspace`。每个测试会先核对工作空间路径，拒绝写入其他目录。0.8.0 的媒体卡片测试还支持用 `SIYUAN_TEST_CHROMIUM` 指定本机 Chrome 可执行文件。
+编辑器集成测试默认在 Windows 使用 Microsoft Edge 和端口 `6807` 对应的项目目录 `.test-workspace`。每个测试会先核对工作空间路径，拒绝写入其他目录。媒体卡片测试还支持用 `SIYUAN_TEST_CHROMIUM` 指定本机 Chrome 可执行文件。
 
 1. 创建 `.test-workspace`、`.test-home` 和 `.qa` 目录。
 2. 使用思源内核 `serve` 启动该工作空间，端口 `6807`，测试授权码为 `child-cards-isolated-test`；`--home-dir` 使用 `.test-home`，`--wd` 指向思源安装的 `resources` 目录。
@@ -51,6 +51,10 @@ PDF 翻页集成测试需要先运行 `test:canvas-pdf` 安装测试插件。下
 ```sh
 npm run test:canvas-navigation
 npm run test:canvas-pdf-preview
+npm run test:canvas-pdf-storage
+npm run test:canvas-ink
+npm run test:canvas-pressure
+npm run test:canvas-ink-storage
 npm run test:canvas-web-preview
 npm run test:canvas-native-webview
 ```

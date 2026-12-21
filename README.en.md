@@ -13,6 +13,7 @@ PageScape is a SiYuan plugin for live child-document previews and editable, docu
 - **Live child cards:** preview direct child documents inside the parent note, with configurable columns, height and images.
 - **Shared inline Canvas:** insert an existing canvas or create one at the cursor; all references share the same source layout.
 - **Document, text and media cards:** Markdown notes, document fragments, images, PDFs, audio, video and web links.
+- **Drawing and reading** – Draw with pen pressure, select PDF text and save each card’s page and zoom with the board.
 - **Layout tools:** multi-selection, copy/paste, undo/redo, colors, alignment, distribution, grid and connection-based tree layouts.
 - **Groups and connections:** collapsible groups, background images, labeled edges, directional arrows, reconnection and endpoint navigation.
 - **Follow children:** automatically add new child documents without moving existing cards. Removed children are marked; manually removed cards stay excluded.
@@ -21,13 +22,13 @@ PageScape is a SiYuan plugin for live child-document previews and editable, docu
 - **Templates:** built-in study, paper-reading and module templates; save custom templates as native SiYuan canvas documents.
 - **Document-backed storage:** automatic saving, save-copy, conflict protection, JSON Canvas import/export and PNG export.
 
-## Freehand drawing (local preview 0.9.4-dev.20261221)
+## Freehand drawing
 
 Click **手写** on an inline or standalone canvas. Choose a color and a width from 1 to 20 px, then draw with a mouse, stylus or finger. **橡皮** erases entire strokes. Undo and redo work for both tools. Drag with Space held to pan, or use Ctrl and the mouse wheel to zoom. Click **完成** or press Esc to return to the cards.
 
 **压感** enables pen pressure by default. Use the slider to set the maximum width. The button shows current pressure as you draw and peak pressure when you lift the pen. Click it to return to fixed width. This preference is saved locally. Mouse, finger and pen input without usable pressure retain a fixed width.
 
-Strokes save automatically with the board and appear in the minimap, thumbnail and PNG export. They stay in place when cards move or PDF pages change. The original notes and attachments stay intact. Handwriting recognition is unavailable. Preview 0.9.0 shows these strokes at a fixed width. Public version 0.8.0 cannot display ink.
+Strokes save automatically with the board and appear in the minimap, thumbnail and PNG export. They stay in place when cards move or PDF pages change. The original notes and attachments stay intact. Handwriting recognition is unavailable.
 
 ## Media and tags
 
@@ -40,7 +41,9 @@ Check web links before sharing a PNG. The image includes the full URL, which may
 
 ## Install or update
 
-Requires SiYuan **3.8.3** or later. Search for **PageScape** under Settings → Marketplace → Plugins. Users of 0.7.0 can update directly. For manual upgrades, save your boards and disable the plugin before replacing its files.
+Requires SiYuan **3.8.3** or later. Search for **PageScape** under Settings → Marketplace → Plugins. Users of 0.7.0 and 0.8.0 can update directly. For manual upgrades, save your boards and disable the plugin before replacing its files.
+
+**Update all devices to v0.9.4 or later before editing shared boards.** Older releases cannot display ink and may discard PDF reading progress when saving.
 
 ### Manual installation
 
