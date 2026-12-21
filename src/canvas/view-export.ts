@@ -28,13 +28,20 @@ export async function canvasPng(scene: CanvasScene, world: HTMLElement, signal: 
     if (source.matches('iframe,webview')) throw new Error('无法导出网页卡片以外的嵌入页面');
     const target = source.cloneNode(false) as Element;
     originals.push(source); copies.push(target);
-    if (source.matches('.scv-node-link > .scv-media-preview')) {
+    if (source.matches('.scv-pdf-preview:not(.scv-pdf-remote)')) {
+      const page = source.querySelector<HTMLCanvasElement>('canvas.scv-pdf-page');
+      if (!page?.width || !page.height) throw new Error('PDF 页面尚未加载完成');
+      const pageImage = document.createElement('img');
+      pageImage.src = page.toDataURL('image/png');
+      pageImage.style.cssText = 'display:block;width:100%;height:100%;object-fit:contain;min-width:0;min-height:0';
+      target.append(pageImage);
+    } else if (source.matches('.scv-node-link > .scv-media-preview')) {
       const address = links.get(source.parentElement!.dataset.scvNodeId || '');
       if (!address) throw new Error('网页卡片已变化，请重新导出');
       addresses.set(target, address);
     } else {
       for (const child of source.childNodes) {
-        if (child instanceof Element && child.matches('.scv-ink-layer,.scv-ink-draft,.scv-pdf-pager,.scv-pdf-preview ~ .scv-pdf-failure')) continue;
+        if (child instanceof Element && child.matches('.scv-ink-layer,.scv-ink-draft,.scv-pdf-controls,.scv-pdf-open,.scv-pdf-preview ~ .scv-pdf-failure')) continue;
         target.append(child instanceof Element ? copyTree(child) : child.cloneNode(true));
       }
     }

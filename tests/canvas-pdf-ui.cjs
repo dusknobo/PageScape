@@ -34,7 +34,9 @@ const get=()=>{let s='%PDF-1.4\n',xs=[0];const t='BT /F1 21 Tf 35 140 Td (PageSc
  const choose=async(label,payload)=>{await more(); const [fc]=await Promise.all([page.waitForEvent('filechooser'),ui().getByRole('button',{name:label,exact:true}).click()]);await fc.setFiles(payload);};
  const card=async id=>{const c=ui().locator(id?`.scv-node[data-scv-node-id="${id}"]`:'.scv-node');await c.waitFor({timeout:15000});return c;};
  const preview=c=>c.locator('.scv-media-preview');
- const opener=c=>c.locator('button.scv-pdf-preview[aria-label="打开附件"]');
+ const reader=c=>c.locator('.scv-pdf-holder .scv-pdf-preview');
+ const opener=c=>c.locator('.scv-pdf-holder button.scv-pdf-open[aria-label="打开附件"]');
+ const nativeReader=page.locator('.pdf__toolbar input.pageNumber:visible');
  const menu=()=>ui().locator('.scv-context-menu');
  const external=async c=>{
    await c.locator('.scv-node-header').click({button:'right',position:{x:17,y:13}});
@@ -71,7 +73,8 @@ const get=()=>{let s='%PDF-1.4\n',xs=[0];const t='BT /F1 21 Tf 35 140 Td (PageSc
    } finally {await dismiss();}
  };
  const payload={name:'qa.pdf',mimeType:'application/pdf',buffer:pdf};
- const requests=[]; page.on('request', req=>requests.push({url:req.url(),range:req.headers().range}));
+ const requests=[]; ctx.on('request', req=>requests.push({url:req.url(),range:req.headers().range}));
+ await ctx.route('https://example.invalid/**',route=>route.abort());
  await page.route('**/assets/qa-pdf-403.pdf',route=>route.fulfill({status:403}));
  let releaseProbe;
  const gate=new Promise(resolve=>{releaseProbe=resolve;});
@@ -90,25 +93,55 @@ const get=()=>{let s='%PDF-1.4\n',xs=[0];const t='BT /F1 21 Tf 35 140 Td (PageSc
  const up=await measure(upCard,true);
  console.log('UPLOAD',JSON.stringify(up));
  assert.ok(up.linkCount&&up.visible&&up.get.status===200&&up.get.shaMatch);
- const thumbnail=opener(upCard).locator('img[alt="PDF 首页预览"]');
- await thumbnail.waitFor({timeout:25000}); await thumbnail.evaluate(image=>image.decode());
- assert.ok(await thumbnail.evaluate(image=>image.naturalWidth>0&&image.naturalHeight>0));
- assert.equal(await thumbnail.getAttribute('title'),'第 1 页 · 共 1 页');
+ const pdfReader=reader(upCard);
+ const firstPage=pdfReader.locator('canvas.scv-pdf-page[data-page="1"][aria-label="PDF 首页预览"]');
+ await firstPage.waitFor({timeout:25000});
+ assert.ok(await firstPage.evaluate(canvas=>canvas.width>100&&canvas.height>100));
+ assert.equal(await firstPage.getAttribute('title'),'第 1 页 · 共 1 页');
+ assert.ok(await pdfReader.evaluate(el=>el.tabIndex===0&&!el.matches('button,a,[role="button"],[role="link"]')));
  assert.equal(await upCard.locator('.scv-pdf-pager').count(),0,'A single-page PDF needs no navigation');
+ assert.equal(await opener(upCard).count(),1);
+ for(const control of ['zoom-in','zoom-out','fit']) assert.equal(await upCard.locator('.scv-pdf-holder button.scv-pdf-'+control).count(),1);
  assert.equal(await preview(upCard).getAttribute('aria-busy'),'false');
- assert.equal((await preview(upCard).innerText()).trim(),'','PDF preview should have no description, visible page count or raw URL');
+ assert.doesNotMatch(await preview(upCard).innerText(),/点击打开查看|第 1 页|1\s*\/\s*1|https?:|assets\//);
  assert.equal(await preview(upCard).locator('.scv-resource-address,.scv-pdf-page-count,a').count(),0);
- const thumbBox=await thumbnail.boundingBox();
- const openBox=await opener(upCard).boundingBox();
- assert.ok(thumbBox&&openBox&&thumbBox.x>=openBox.x-1&&thumbBox.y>=openBox.y-1&&thumbBox.x+thumbBox.width<=openBox.x+openBox.width+1&&thumbBox.y+thumbBox.height<=openBox.y+openBox.height+1,'The entire thumbnail must be inside the clickable area');
+ const pageBox=await firstPage.boundingBox();
+ const readerBox=await pdfReader.boundingBox();
+ assert.ok(pageBox&&readerBox&&pageBox.x>=readerBox.x-1&&pageBox.y>=readerBox.y-1&&pageBox.x+pageBox.width<=readerBox.x+readerBox.width+1&&pageBox.y+pageBox.height<=readerBox.y+readerBox.height+1,'The fitted page must be inside the reader');
+ const text=pdfReader.locator('.scv-pdf-text');
+ const word=text.locator('span').filter({hasText:'PageScape'}).first();
+ await word.waitFor({timeout:10000});
+ assert.match(await text.textContent(),/PageScape\s*PDF\s*reproduction/);
  await page.screenshot({path:path.join(output,'canvas-pdf-preview-native.png')});
+ await pdfReader.click();
+ assert.ok(await upCard.evaluate(el=>el.classList.contains('scv-selected')));
+ const beforeSelection=await upCard.boundingBox();
+ const glyphs=await word.boundingBox();
+ const y=glyphs.y+glyphs.height/2;
+ await page.mouse.move(glyphs.x+glyphs.width*.08,y);
+ await page.mouse.down();
+ await page.mouse.move(glyphs.x+glyphs.width*.9,y,{steps:12});
+ await page.mouse.up();
+ const selected=await text.evaluate(layer=>{
+   const selection=window.getSelection();
+   return layer.contains(selection.anchorNode)&&layer.contains(selection.focusNode)?selection.toString().trim():'';
+ });
+ assert.ok(selected.length>2&&'PageScape PDF reproduction'.includes(selected),'Dragging across the PDF must select actual attachment text');
+ const copied=await text.evaluate(layer=>{
+   const clipboardData=new DataTransfer();
+   layer.dispatchEvent(new ClipboardEvent('copy',{bubbles:true,cancelable:true,clipboardData}));
+   return clipboardData.getData('text/plain').trim();
+ });
+ assert.equal(copied,selected,'Copying a PDF selection must return the selected text');
+ assert.deepEqual(await upCard.boundingBox(),beforeSelection,'Selecting PDF text must leave the card in place');
+ assert.equal(await nativeReader.count(),0,'Neither clicking nor selecting text should open a PDF tab');
  await more();
  const exportDownload=page.waitForEvent('download');
  await ui().getByRole('button',{name:'导出 PNG',exact:true}).click();
  const exportedPng=await fs.readFile(await (await exportDownload).path());
  assert.equal(exportedPng.subarray(0,8).toString('hex'),'89504e470d0a1a0a');
  await fs.writeFile(path.join(output,'canvas-pdf-preview-export.png'),exportedPng);
- console.log('PDF first-page thumbnail renders in a real SiYuan card and survives PNG export');
+ console.log('The in-card PDF reader supports text selection and PNG export');
  const uploadedPath=new URL(up.href,base).pathname.replace(/^\//,'');
  const nodes=[['obspdf','attachments/qa.pdf'],['samepdf',uploadedPath],['missingpdf','assets/no-such-qa.pdf'],['barepdf','qa.pdf'],['uncertainpdf','assets/qa-pdf-403.pdf'],['remotepdf','https://example.invalid/file.pdf']].map(([id,file],i)=>({id,type:'file',file,x:40+335*(i%2),y:35+265*Math.floor(i/2),width:310,height:220}));
  await choose('导入 .canvas',{name:'PDF import.canvas',mimeType:'application/json',buffer:Buffer.from(JSON.stringify({nodes,edges:[]}))});
@@ -134,15 +167,28 @@ const get=()=>{let s='%PDF-1.4\n',xs=[0];const t='BT /F1 21 Tf 35 140 Td (PageSc
  assert.equal(imported.uncertainpdf.visible,true);
  assert.equal(new URL(imported.uncertainpdf.href,base).pathname,'/assets/qa-pdf-403.pdf');
  const remote=await card('remotepdf');
- assert.equal(await remote.locator('a[aria-label="打开附件"]').getAttribute('href'),'https://example.invalid/file.pdf');
+ const remotePreview=remote.locator('.scv-pdf-preview');
+ const remoteOpen=remote.locator('a.scv-pdf-open[aria-label="打开附件"]');
+ assert.equal(await remoteOpen.getAttribute('href'),'https://example.invalid/file.pdf');
+ assert.equal(await remoteOpen.getAttribute('target'),'_blank');
+ assert.equal(await remote.locator('button.scv-pdf-open').count(),0);
+ assert.equal(await remotePreview.locator('svg').count(),1);
+ assert.equal(await remotePreview.locator('a,button,canvas').count(),0);
+ assert.ok(await remotePreview.evaluate(el=>!el.closest('a,button')));
+ await remotePreview.click();
+ assert.ok(await remote.evaluate(el=>el.classList.contains('scv-selected')));
  assert.doesNotMatch(await preview(remote).innerText(),/https?:|点击打开查看|打开附件/);
  assert.equal(requests.some(r=>r.url.startsWith('https://example.invalid/')),false);
  assert.ok(requests.some(r=>r.url.endsWith('/assets/no-such-qa.pdf')&&r.range==='bytes=0-0'));
 
  assert.equal(repair?.get?.shaMatch,true);
  const localCard=await card('samepdf');
- await opener(localCard).locator('img[alt="PDF 首页预览"]').click();
- await page.getByText('reproduction',{exact:true}).waitFor({timeout:20000});
+ await reader(localCard).locator('canvas.scv-pdf-page[data-page="1"]').waitFor({timeout:25000});
+ await reader(localCard).click();
+ assert.equal(await nativeReader.count(),0);
+ await opener(localCard).click();
+ await nativeReader.last().waitFor({timeout:20000});
+ await page.locator(':text-is("reproduction"):not(.scv-root *)').first().waitFor({timeout:20000});
  assert.deepEqual(errors,[]);
  await fs.writeFile(path.join(output,'canvas-pdf-result.json'),JSON.stringify({
    browser:browser.version(),upload:up,imported,repair,nativePdfText:'PageScape PDF reproduction'

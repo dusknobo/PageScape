@@ -1,342 +1,192 @@
-/** Render individual card pages with SiYuan's PDF.js, without a viewer iframe. */
-const PDF_ROOT = '/stage/protyle/js/pdf/';
-const CHUNK_BYTES = 64 * 1024;
-const MAX_PREVIEW_BYTES = 16 * 1024 * 1024;
-const MAX_DOCUMENT_BYTES = 1024 * 1024 * 1024;
-interface PdfRange {
-  onDataRange(begin: number, bytes: Uint8Array): void;
-  requestDataRange(begin: number, end: number): void;
-  abort(): void;
-}
-interface PdfPage {
-  getViewport(options: { scale: number }): { width: number; height: number };
-  render(options: Record<string, unknown>): { promise: Promise<void>; cancel(): void };
-  cleanup(): void;
-}
-interface PdfDocument { numPages: number; getPage(page: number): Promise<PdfPage> }
-interface PdfTask {
-  promise: Promise<PdfDocument>;
-  onPassword?: () => void;
-  destroy(): Promise<void>;
-}
-interface PdfModule {
-  getDocument(options: Record<string, unknown>): PdfTask;
-  PDFDataRangeTransport: new (length: number, initialData: Uint8Array, progressiveDone?: boolean) => PdfRange;
-  PDFWorker: new (options: { port: Worker }) => { destroy(): void };
-}
-let moduleTask: Promise<PdfModule> | undefined;
-let active = 0;
-const queued: (() => void)[] = [];
+import { rangeCache, renderPage, withPreviewSlot, type PdfPageView } from './pdf-page';
 
-async function pdfModule(): Promise<PdfModule> {
-  const current = () => {
-    const value = (globalThis as unknown as { pdfjsLib?: PdfModule }).pdfjsLib;
-    return value?.getDocument && value.PDFDataRangeTransport && value.PDFWorker ? value : undefined;
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const OPEN_PATH = 'M8 4H4v12h12v-4M11 3h6v6M17 3 9 11';
+const ZOOMS = [1, 1.25, 1.5, 2, 2.5, 3, 4, 5, 6];
+
+function icon(doc: Document, path: string) {
+  const svg = doc.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 20 20'); svg.setAttribute('aria-hidden', 'true');
+  const line = doc.createElementNS(SVG_NS, 'path'); line.setAttribute('d', path);
+  svg.append(line);
+  return svg;
+}
+
+/** A drag which happens to start or end on the open icon must not launch a tab. */
+export function pdfOpenControl(button: HTMLElement, signal: AbortSignal, open?: () => void) {
+  button.className = 'scv-pdf-open';
+  button.setAttribute('aria-label', '打开附件'); button.title = '在新页签打开 PDF';
+  button.append(icon(button.ownerDocument, OPEN_PATH));
+  let press: { id: number; x: number; y: number; moved: boolean } | undefined;
+  button.addEventListener('pointerdown', event => {
+    press = { id: event.pointerId, x: event.clientX, y: event.clientY, moved: false };
+  }, {signal});
+  const moved = (event: PointerEvent) => {
+    if (press && press.id === event.pointerId && Math.hypot(press.x - event.clientX, press.y - event.clientY) > 5) press.moved = true;
   };
-  const loaded = current(); if (loaded) return loaded;
-  if (!moduleTask) {
-    // Match SiYuan's browser/Electron loader instead of invoking dynamic import
-    // inside the plugin's CommonJS wrapper (which may resolve it as a Node path).
-    moduleTask = new Promise<PdfModule>((resolve, reject) => {
-      const script = document.createElement('script'); script.type = 'module'; script.src = PDF_ROOT + 'pdf.min.mjs';
-      const timer = setTimeout(() => { script.remove(); reject(new Error('思源 PDF 预览组件加载超时')); }, 15000);
-      script.onload = () => {
-        clearTimeout(timer); const value = current();
-        if (value) resolve(value); else { script.remove(); reject(new Error('思源 PDF 预览组件暂不可用')); }
-      };
-      script.onerror = () => { clearTimeout(timer); script.remove(); reject(new Error('思源 PDF 预览组件暂不可用')); };
-      document.head.append(script);
-    }).catch(error => { moduleTask = undefined; throw error; });
-  }
-  return moduleTask;
+  button.addEventListener('pointermove', moved, {signal});
+  button.addEventListener('pointerup', moved, {signal});
+  button.addEventListener('pointerleave', event => { if (press && event.buttons) press.moved = true; }, {signal});
+  button.addEventListener('pointercancel', () => { press = undefined; }, {signal});
+  button.addEventListener('click', event => {
+    event.stopPropagation();
+    const intentional = event.detail === 0 || (event.detail === 1 && press && !press.moved);
+    press = undefined;
+    if (!intentional) { event.preventDefault(); return; }
+    open?.();
+  }, {signal});
+  return button;
 }
 
-async function withPreviewSlot<T>(signal: AbortSignal, run: () => Promise<T>): Promise<T> {
-  await new Promise<void>((resolve, reject) => {
-    const start = () => {
-      signal.removeEventListener('abort', cancel);
-      if (signal.aborted) { reject(signal.reason); drain(); return; }
-      active++; resolve();
-    };
-    const cancel = () => {
-      const index = queued.indexOf(start); if (index >= 0) queued.splice(index, 1);
-      reject(signal.reason);
-    };
-    signal.throwIfAborted();
-    if (active < 2) start(); else { queued.push(start); signal.addEventListener('abort', cancel, { once: true }); }
-  });
-  try { signal.throwIfAborted(); return await run(); }
-  finally { active--; drain(); }
-}
-function drain(): void { while (active < 2 && queued.length) queued.shift()!(); }
-
-function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const stop = () => reject(signal.reason);
-    signal.throwIfAborted(); signal.addEventListener('abort', stop, { once: true });
-    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop));
-  });
+function disposePage(page?: PdfPageView) {
+  if (!page) return;
+  page.canvas.width = page.canvas.height = 0;
+  page.textLayer.replaceChildren();
 }
 
-function readyWorker(worker: Worker, signal: AbortSignal): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
-    const clear = () => { worker.removeEventListener('message', message); worker.removeEventListener('error', error); signal.removeEventListener('abort', abort); };
-    const message = (event: MessageEvent) => { if (event.data?.action === 'ready' && event.data?.sourceName === 'worker') { clear(); resolve(); } };
-    const error = () => { clear(); reject(new Error('思源 PDF 预览组件暂不可用')); };
-    const abort = () => { clear(); reject(signal.reason); };
-    signal.throwIfAborted(); worker.addEventListener('message', message); worker.addEventListener('error', error); signal.addEventListener('abort', abort, { once: true });
-  });
-}
-
-async function localWorker(signal: AbortSignal): Promise<Worker> {
-  for (const filename of ['pdf.worker.compat.mjs', 'pdf.worker.min.mjs']) {
-    signal.throwIfAborted();
-    const worker = new Worker(PDF_ROOT + filename, { type: 'module' });
-    try { await readyWorker(worker, signal); return worker; }
-    catch (error) { worker.terminate(); if (signal.aborted) throw error; }
-  }
-  throw new Error('思源 PDF 预览组件暂不可用');
-}
-
-async function boundedBytes(response: Response, limit: number): Promise<Uint8Array> {
-  const length = Number(response.headers.get('content-length'));
-  if (length > limit) { await response.body?.cancel(); throw new Error('PDF 预览读取量超出限制，请打开附件查看'); }
-  if (!response.body) return new Uint8Array();
-  const reader = response.body.getReader(); const chunks: Uint8Array[] = []; let size = 0;
-  try {
-    while (true) {
-      const chunk = await reader.read(); if (chunk.done) break;
-      size += chunk.value.length;
-      if (size > limit) { await reader.cancel(); throw new Error('PDF 预览读取量超出限制，请打开附件查看'); }
-      chunks.push(chunk.value);
-    }
-  } finally { reader.releaseLock(); }
-  const bytes = new Uint8Array(size); let offset = 0;
-  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
-  return bytes;
-}
-
-// Bound the cached ranges across all cards. A card gets its own namespace so
-// replacing an attachment or reopening a board cannot reuse its previous data.
-interface PdfBytes { status: number; range: string; bytes: Uint8Array }
-const ranges = new Map<string, PdfBytes>();
-let cachedBytes = 0;
-let nextReader = 0;
-function discardRange(key: string): void {
-  const entry = ranges.get(key);
-  if (entry) { cachedBytes -= entry.bytes.byteLength; ranges.delete(key); }
-}
-function rangeCache(signal: AbortSignal) {
-  const prefix = ++nextReader + ':';
-  let timeout: ReturnType<typeof setTimeout> | undefined;
-  const clear = () => {
-    clearTimeout(timeout);
-    for (const key of ranges.keys()) if (key.startsWith(prefix)) discardRange(key);
-  };
-  signal.addEventListener('abort', clear, { once: true });
-  return {
-    get(key: string) {
-      const entry = ranges.get(prefix + key);
-      if (!entry) return;
-      ranges.delete(prefix + key); ranges.set(prefix + key, entry);
-      // PDF.js transfers the array buffer to its worker.
-      return { ...entry, bytes: entry.bytes.slice() };
-    },
-    put(key: string, entry: PdfBytes) {
-      if (signal.aborted || !entry.bytes.length || entry.bytes.length > MAX_PREVIEW_BYTES) return;
-      discardRange(prefix + key);
-      while (cachedBytes + entry.bytes.length > MAX_PREVIEW_BYTES && ranges.size) discardRange(ranges.keys().next().value!);
-      ranges.set(prefix + key, { ...entry, bytes: entry.bytes.slice() });
-      cachedBytes += entry.bytes.length;
-      clearTimeout(timeout); timeout = setTimeout(clear, 45_000);
-    },
-    clear,
-  };
-}
-async function renderPage(url: string, number: number, cache: ReturnType<typeof rangeCache>, signal: AbortSignal): Promise<{ image: string; pages: number }> {
-  signal.throwIfAborted();
-  if (!url.startsWith('/assets/') || new URL(url, location.href).origin !== location.origin) throw new Error('仅支持思源本地 PDF 附件预览');
-  const network = new AbortController();
-  const requestSignal = AbortSignal.any([signal, network.signal, AbortSignal.timeout(20000)]);
-  let loaded = 0; let task: PdfTask | undefined; let worker: Worker | undefined;
-  let pdfWorker: { destroy(): void } | undefined; let page: PdfPage | undefined;
-  let render: { promise: Promise<void>; cancel(): void } | undefined;
-  const canvas = document.createElement('canvas');
-  const stop = () => { network.abort(); render?.cancel(); void task?.destroy().catch(() => {}); worker?.terminate(); };
-  requestSignal.addEventListener('abort', stop, { once: true });
-  try {
-    const fetchRange = async (begin: number, end: number) => {
-      requestSignal.throwIfAborted();
-      const key = begin + ':' + end;
-      const cached = cache.get(key);
-      if (cached) {
-        loaded += cached.bytes.length;
-        if (loaded > MAX_PREVIEW_BYTES) throw new Error('PDF 预览读取量超出限制，请打开附件查看');
-        return cached;
-      }
-      const response = await fetch(url, { credentials: 'same-origin', mode: 'same-origin', redirect: 'error', cache: 'no-store', headers: { Range: `bytes=${begin}-${end - 1}` }, signal: requestSignal });
-      if (!response.ok) { void response.body?.cancel().catch(() => {}); throw new Error('PDF 附件暂时无法读取'); }
-      if (/^text\/html\b/i.test(response.headers.get('content-type') || '')) { void response.body?.cancel().catch(() => {}); throw new Error('附件未返回 PDF 内容'); }
-      const remaining = MAX_PREVIEW_BYTES - loaded;
-      const bytes = await boundedBytes(response, response.status === 206 ? Math.min(end - begin, remaining) : remaining);
-      loaded += bytes.length;
-      if (loaded > MAX_PREVIEW_BYTES) { network.abort(); throw new Error('PDF 预览读取量超出限制，请打开附件查看'); }
-      requestSignal.throwIfAborted();
-      const entry = { status: response.status, range: response.headers.get('content-range') || '', bytes };
-      cache.put(key, entry);
-      return entry;
-    };
-    const first = await fetchRange(0, CHUNK_BYTES);
-    requestSignal.throwIfAborted();
-    const pdf = await abortable(pdfModule(), requestSignal); requestSignal.throwIfAborted();
-    // The compatibility worker has async imports; do not send document messages
-    // before its handler is ready, or those early messages can be lost.
-    worker = await localWorker(requestSignal);
-    pdfWorker = new pdf.PDFWorker({ port: worker });
-    const options: Record<string, unknown> = {
-      worker: pdfWorker, disableAutoFetch: true, disableStream: true, rangeChunkSize: CHUNK_BYTES,
-      isEvalSupported: false, enableXfa: false, isOffscreenCanvasSupported: false,
-      cMapUrl: PDF_ROOT + 'cmaps/', cMapPacked: true, iccUrl: PDF_ROOT + 'iccs/',
-      standardFontDataUrl: PDF_ROOT + 'standard_fonts/', wasmUrl: PDF_ROOT + 'wasm/',
-    };
-    let rejectRange: (reason: unknown) => void = () => {};
-    const rangeFailure = new Promise<never>((_, reject) => { rejectRange = reject; });
-    worker.addEventListener('error', () => rejectRange(new Error('思源 PDF 预览组件暂不可用')), { signal: requestSignal });
-    if (first.status === 206) {
-      const match = /^bytes 0-(\d+)\/(\d+)$/i.exec(first.range);
-      const length = Number(match?.[2]);
-      if (!match || Number(match[1]) + 1 !== first.bytes.length || !Number.isSafeInteger(length) || length < first.bytes.length || length > MAX_DOCUMENT_BYTES) throw new Error('PDF 附件的分块响应无效');
-      class PreviewRange extends pdf.PDFDataRangeTransport {
-        requestDataRange(begin: number, end: number): void {
-          if (!Number.isSafeInteger(begin) || !Number.isSafeInteger(end) || begin < 0 || end <= begin || end > length || end - begin > MAX_PREVIEW_BYTES) { rejectRange(new Error('PDF 预览请求范围超出限制')); return; }
-          void fetchRange(begin, end).then(({ status, range: header, bytes }) => {
-            const range = /^bytes (\d+)-(\d+)\/(\d+)$/i.exec(header);
-            if (status !== 206 || !range || Number(range[1]) !== begin || Number(range[2]) + 1 !== end || Number(range[3]) !== length || bytes.length !== end - begin) throw new Error('PDF 附件不支持可靠的分块读取');
-            if (!requestSignal.aborted) this.onDataRange(begin, bytes);
-          }).catch(rejectRange);
-        }
-        abort(): void { network.abort(); }
-      }
-      options.range = new PreviewRange(length, first.bytes, true);
-    } else options.data = first.bytes;
-    task = pdf.getDocument(options);
-    task.onPassword = () => rejectRange(new Error('加密 PDF 请在附件阅读器中解锁查看'));
-    const finish = async () => {
-      const document = await task!.promise;
-      requestSignal.throwIfAborted();
-      if (!Number.isSafeInteger(document.numPages) || number < 1 || number > document.numPages) throw new Error('PDF 页码超出范围');
-      page = await document.getPage(number); requestSignal.throwIfAborted();
-      const full = page.getViewport({ scale: 1 });
-      const scale = Math.min(600 / full.width, 900 / full.height, 2);
-      if (!Number.isFinite(scale) || scale <= 0) throw new Error('PDF 页面尺寸无效');
-      const viewport = page.getViewport({ scale }); canvas.width = Math.ceil(viewport.width); canvas.height = Math.ceil(viewport.height);
-      const context = canvas.getContext('2d'); if (!context) throw new Error('浏览器不支持 PDF 预览');
-      render = page.render({ canvas, canvasContext: context, viewport, background: '#fff' });
-      await render.promise; requestSignal.throwIfAborted();
-      return { image: canvas.toDataURL('image/png'), pages: document.numPages };
-    };
-    return await abortable(Promise.race([finish(), rangeFailure]), requestSignal);
-  } finally {
-    requestSignal.removeEventListener('abort', stop); network.abort();
-    try { render?.cancel(); page?.cleanup(); } catch { /* Continue releasing the decoder. */ }
-    void task?.destroy().catch(() => {});
-    try { pdfWorker?.destroy(); } catch { /* A failed worker must still be terminated. */ }
-    worker?.terminate(); canvas.width = canvas.height = 0;
-  }
-}
-
-/** Keep page selection in this view. Paging never edits the attachment or the canvas. */
+/** A reader belongs to one card view. Selecting, copying, zooming and paging never edit the board. */
 export function mountPdfCardPreview(target: HTMLElement, url: string, signal: AbortSignal, open?: () => void) {
   const doc = target.ownerDocument;
   const cache = rangeCache(signal);
   let observer: IntersectionObserver | undefined;
-  let request: AbortController | undefined;
+  let request: AbortController | undefined, refinement: AbortController | undefined;
   let loading: Promise<void> | undefined;
-  let current = 0, wanted = 1, total = 0;
-  let shown: HTMLImageElement | undefined;
-  let previousImage: HTMLImageElement | undefined;
-  const opener = doc.createElement('button');
-  opener.type = 'button'; opener.className = 'scv-pdf-preview'; opener.setAttribute('aria-label', '打开附件');
-  if (open) opener.addEventListener('click', open, { signal });
+  let current = 0, wanted = 1, total = 0, zoom = 0, failedPage = 1;
+  let shown: PdfPageView | undefined, previousPage: PdfPageView | undefined;
+  let refineTimer: ReturnType<typeof setTimeout> | undefined;
+  const reader = doc.createElement('div'); reader.className = 'scv-pdf-preview'; reader.tabIndex = 0;
+  reader.setAttribute('role', 'region'); reader.setAttribute('aria-label', 'PDF 阅读区');
+  const sheet = doc.createElement('div'); sheet.className = 'scv-pdf-sheet'; reader.append(sheet);
+  const controls = doc.createElement('div'); controls.className = 'scv-pdf-controls';
+  controls.setAttribute('role', 'group'); controls.setAttribute('aria-label', 'PDF 阅读工具');
   const pager = doc.createElement('div'); pager.className = 'scv-pdf-pager';
   pager.setAttribute('role', 'group'); pager.setAttribute('aria-label', 'PDF 翻页');
   const count = doc.createElement('span'); count.className = 'scv-pdf-position';
   count.setAttribute('role', 'status'); count.setAttribute('aria-live', 'polite');
-  const arrow = (offset: number, label: string) => {
+  const tool = (name: string, label: string, path: string, action: () => void) => {
     const button = doc.createElement('button'); button.type = 'button'; button.title = label;
-    button.className = 'scv-pdf-turn'; button.setAttribute('aria-label', label);
-    const icon = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    icon.setAttribute('viewBox', '0 0 20 20'); icon.setAttribute('aria-hidden', 'true');
-    const path = doc.createElementNS('http://www.w3.org/2000/svg', 'path');
-    path.setAttribute('d', offset < 0 ? 'M12.5 5l-5 5 5 5' : 'M7.5 5l5 5-5 5');
-    icon.append(path); button.append(icon);
-    button.addEventListener('click', event => {
-      event.stopPropagation(); turn(wanted + offset);
-    }, { signal });
+    button.className = 'scv-pdf-turn scv-pdf-' + name; button.setAttribute('aria-label', label);
+    button.append(icon(doc, path));
+    button.addEventListener('click', event => { event.stopPropagation(); action(); }, {signal});
     return button;
   };
-  const previous = arrow(-1, '上一页'), next = arrow(1, '下一页');
-  pager.append(previous, count, next);
+  const previous = tool('prev', '上一页', 'M12.5 5l-5 5 5 5', () => turn(wanted - 1));
+  const next = tool('next', '下一页', 'M7.5 5l5 5-5 5', () => turn(wanted + 1));
+  const less = tool('zoom-out', '缩小 PDF', 'M4 10h12', () => changeZoom(zoom - 1));
+  const fit = tool('fit', '适应 PDF 页面', 'M3 8V4h4m6 0h4v4M3 12v4h4m6 0h4v-4', () => changeZoom(0));
+  const more = tool('zoom-in', '放大 PDF', 'M4 10h12M10 4v12', () => changeZoom(zoom + 1));
+  pager.append(previous, count, next); controls.append(pager, less, fit, more);
+  const opener = doc.createElement('button'); opener.type = 'button';
+  if (open) pdfOpenControl(opener, signal, open);
   const failure = doc.createElement('div'); failure.className = 'scv-pdf-failure';
   const message = doc.createElement('p'); message.className = 'scv-preview-message'; message.setAttribute('role', 'status');
   const retry = doc.createElement('button'); retry.type = 'button'; retry.className = 'scv-button'; retry.textContent = '重试';
-  let failedPage = 1;
-  retry.addEventListener('click', () => turn(failedPage), { signal });
+  retry.addEventListener('click', () => turn(failedPage), {signal});
   failure.append(message, retry);
   if (open) {
     const original = doc.createElement('button'); original.type = 'button'; original.className = 'scv-button';
-    original.textContent = '打开附件'; original.addEventListener('click', open, { signal }); failure.append(original);
+    original.textContent = '打开附件'; original.addEventListener('click', open, {signal}); failure.append(original);
   }
-  function updatePager(): void {
+
+  function updateControls() {
     const focused = doc.activeElement;
     previous.disabled = wanted <= 1; next.disabled = wanted >= total;
-    if (focused === previous && previous.disabled && !next.disabled) next.focus({ preventScroll: true });
-    else if (focused === next && next.disabled && !previous.disabled) previous.focus({ preventScroll: true });
+    less.disabled = zoom === 0; more.disabled = zoom === ZOOMS.length - 1;
+    if (focused === previous && previous.disabled && !next.disabled) next.focus({preventScroll:true});
+    else if (focused === next && next.disabled && !previous.disabled) previous.focus({preventScroll:true});
+    else if ((focused === less && less.disabled) || (focused === more && more.disabled)) reader.focus({preventScroll:true});
     count.dataset.position = current + ' / ' + total;
     count.setAttribute('aria-label', '第 ' + current + ' 页，共 ' + total + ' 页');
-    pager.hidden = total < 2;
+    if (total === 1) pager.remove();
+    else if (!pager.parentNode) controls.prepend(pager);
+    fit.title = '适应页面 · 当前为整页的 ' + Math.round(ZOOMS[zoom] * 100) + '%';
+    opener.title = '在独立阅读器中打开第 ' + current + ' 页';
+    reader.dataset.zoom = String(ZOOMS[zoom]);
   }
-  function turn(pageNumber: number): void {
+  function cancelRefinement() {
+    clearTimeout(refineTimer); refinement?.abort(); refinement = undefined;
+  }
+  function setupCanvas(canvas: HTMLCanvasElement, pageNumber: number, pages: number) {
+    canvas.className = 'scv-pdf-page'; canvas.dataset.page = String(pageNumber);
+    canvas.setAttribute('aria-label', pageNumber === 1 ? 'PDF 首页预览' : 'PDF 第 ' + pageNumber + ' 页预览');
+    canvas.title = '第 ' + pageNumber + ' 页 · 共 ' + pages + ' 页';
+  }
+  function layout() {
+    if (!shown || signal.aborted) return;
+    const w = reader.clientWidth, h = reader.clientHeight;
+    if (!w || !h) return;
+    const displayScale = Math.min(w / shown.width, h / shown.height) * ZOOMS[zoom];
+    sheet.style.width = shown.width * displayScale + 'px';
+    sheet.style.height = shown.height * displayScale + 'px';
+    shown.textLayer.style.transform = 'scale(' + displayScale + ')';
+    // Resize the live sheet immediately, then replace only the canvas with more
+    // pixels. Keeping the text DOM in place protects an active selection.
+    cancelRefinement();
+    const page = shown;
+    const resolution = displayScale * Math.max(1.5, Math.min(2, window.devicePixelRatio || 1));
+    if (request || page.canvas.width >= page.width * resolution * .92 || page.canvas.width * page.canvas.height >= 3_990_000) return;
+    refineTimer = setTimeout(async () => {
+      const job = new AbortController(); refinement = job;
+      try {
+        const result = await withPreviewSlot(job.signal, () => renderPage(url, current, cache, job.signal, resolution));
+        if (job.signal.aborted || signal.aborted || shown !== page) { disposePage(result); return; }
+        if (result.width === page.width && result.height === page.height && result.canvas.width > page.canvas.width) {
+          setupCanvas(result.canvas, current, total);
+          page.canvas.replaceWith(result.canvas); page.canvas.width = page.canvas.height = 0;
+          page.canvas = result.canvas;
+        } else disposePage(result);
+      } catch { /* The current raster and original selection stay usable. */ }
+      finally { if (refinement === job) refinement = undefined; }
+    }, 160);
+  }
+  const resize = new ResizeObserver(layout);
+  function changeZoom(index: number, client?: {x:number; y:number}) {
+    if (!shown || signal.aborted || index < 0 || index >= ZOOMS.length || index === zoom) return;
+    const box = reader.getBoundingClientRect(), old = sheet.getBoundingClientRect();
+    const x = client?.x ?? box.x + box.width / 2, y = client?.y ?? box.y + box.height / 2;
+    const fx = (x - old.x) / old.width, fy = (y - old.y) / old.height;
+    zoom = index; updateControls(); layout();
+    const rect = sheet.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      reader.scrollLeft += (rect.x + rect.width * fx - x) * reader.offsetWidth / box.width;
+      reader.scrollTop += (rect.y + rect.height * fy - y) * reader.offsetHeight / box.height;
+    }
+  }
+  function turn(pageNumber: number) {
     if (signal.aborted || pageNumber < 1 || total && pageNumber > total) return;
-    request?.abort(); request = undefined;
-    wanted = pageNumber; failure.remove(); updatePager();
+    cancelRefinement(); request?.abort(); request = undefined;
+    wanted = pageNumber; failure.remove(); updateControls();
     if (current === pageNumber) { target.setAttribute('aria-busy', 'false'); return; }
     const job = new AbortController(); request = job;
     target.setAttribute('aria-busy', 'true');
     loading = load(pageNumber, job);
   }
-  async function load(pageNumber: number, job: AbortController): Promise<void> {
+  async function load(pageNumber: number, job: AbortController) {
     try {
-      let image = previousImage;
-      let pages = total;
-      if (image?.dataset.page !== String(pageNumber)) {
-        const result = await withPreviewSlot(job.signal, () => renderPage(url, pageNumber, cache, job.signal));
-        job.signal.throwIfAborted();
-        pages = result.pages;
-        image = doc.createElement('img'); image.className = 'scv-media-image scv-pdf-thumbnail';
-        image.alt = pageNumber === 1 ? 'PDF 首页预览' : 'PDF 第 ' + pageNumber + ' 页预览';
-        image.title = '第 ' + pageNumber + ' 页 · 共 ' + pages + ' 页';
-        image.dataset.page = String(pageNumber); image.draggable = false;
-        image.src = result.image;
-        await image.decode();
+      let page = previousPage;
+      if (page?.canvas.dataset.page !== String(pageNumber)) {
+        page = await withPreviewSlot(job.signal, () => renderPage(url, pageNumber, cache, job.signal));
+        if (job.signal.aborted || signal.aborted || request !== job) { disposePage(page); return; }
+        setupCanvas(page.canvas, pageNumber, page.pages);
       }
-      // A newer click, board switch, or relink invalidates the old result.
-      if (job.signal.aborted || signal.aborted || request !== job) return;
-      previousImage = pages === total ? shown : undefined;
-      current = pageNumber; total = pages; shown = image;
-      if (open) opener.replaceChildren(image);
-      if (!pager.parentNode) target.replaceChildren(open ? opener : image, pager);
-      else if (!open) target.replaceChild(image, target.firstChild!);
-      if (total === 1) { pager.remove(); cache.clear(); }
-      updatePager();
+      if (page !== previousPage) disposePage(previousPage);
+      previousPage = shown; shown = page; current = pageNumber; total = page.pages;
+      sheet.replaceChildren(page.canvas, page.textLayer);
+      if (!reader.parentNode) {
+        target.replaceChildren(reader, controls);
+        if (open) target.append(opener);
+        resize.observe(reader);
+      }
+      updateControls(); layout();
+      reader.scrollTop = reader.scrollLeft = 0;
     } catch (error) {
       if (job.signal.aborted || signal.aborted || request !== job) return;
       cache.clear(); failedPage = pageNumber; wanted = current || 1;
       message.textContent = error instanceof Error && /超出限制|加密 PDF/.test(error.message) ? error.message :
-        current ? '第 ' + pageNumber + ' 页加载失败' : 'PDF 预览暂不可用';
-      target.append(failure); updatePager();
+        current ? '第 ' + pageNumber + ' 页加载失败' : 'PDF 页面暂不可用';
+      target.append(failure); updateControls();
     } finally {
-      if (request === job) { request = undefined; target.setAttribute('aria-busy', 'false'); }
+      if (request === job) { request = undefined; target.setAttribute('aria-busy', 'false'); layout(); }
     }
   }
   target.addEventListener('keydown', event => {
@@ -344,26 +194,64 @@ export function mountPdfCardPreview(target: HTMLElement, url: string, signal: Ab
     const step = ['ArrowLeft', 'PageUp'].includes(event.key) ? -1 : ['ArrowRight', 'PageDown'].includes(event.key) ? 1 : 0;
     if (!step) return;
     event.preventDefault(); event.stopPropagation(); turn(wanted + step);
-  }, { signal });
+  }, {signal});
+  let lastWheel = -Infinity;
+  reader.addEventListener('wheel', event => {
+    if (event.ctrlKey || event.metaKey) {
+      event.preventDefault(); event.stopPropagation();
+      if (event.deltaY && event.timeStamp - lastWheel >= 70) {
+        lastWheel = event.timeStamp;
+        changeZoom(zoom + (event.deltaY < 0 ? 1 : -1), {x:event.clientX, y:event.clientY});
+      }
+    } else if (zoom) event.stopPropagation();
+  }, {passive:false, signal});
+  let pan: {id:number; x:number; y:number; left:number; top:number; scale:number} | undefined;
+  reader.addEventListener('pointerdown', event => {
+    if (!zoom || event.button !== 0 || !event.isPrimary || event.defaultPrevented ||
+        reader.closest('.scv-space-pan,.scv-connecting') || (event.target instanceof Element && event.target.closest('.scv-pdf-text'))) return;
+    const rect = reader.getBoundingClientRect();
+    if (event.clientX >= rect.left + reader.clientWidth * rect.width / reader.offsetWidth ||
+        event.clientY >= rect.top + reader.clientHeight * rect.height / reader.offsetHeight) return;
+    pan = { id:event.pointerId, x:event.clientX, y:event.clientY, left:reader.scrollLeft, top:reader.scrollTop, scale:reader.offsetWidth / rect.width };
+    reader.setPointerCapture(event.pointerId); reader.classList.add('scv-pdf-panning'); event.preventDefault();
+  }, {signal});
+  reader.addEventListener('pointermove', event => {
+    if (!pan || event.pointerId !== pan.id) return;
+    reader.scrollLeft = pan.left + (pan.x - event.clientX) * pan.scale;
+    reader.scrollTop = pan.top + (pan.y - event.clientY) * pan.scale;
+  }, {signal});
+  const release = (event: PointerEvent) => {
+    if (event.pointerId !== pan?.id) return;
+    pan = undefined; reader.classList.remove('scv-pdf-panning');
+  };
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) reader.addEventListener(type, release, {signal});
+  // Do not hand a selected URL to the canvas file/link drop handler.
+  reader.addEventListener('dragstart', event => { event.preventDefault(); event.stopPropagation(); }, {signal});
+  reader.addEventListener('copy', event => {
+    const selection = doc.getSelection();
+    if (!event.clipboardData || !selection || selection.isCollapsed ||
+        !reader.contains(selection.anchorNode) || !reader.contains(selection.focusNode)) return;
+    event.preventDefault(); event.stopPropagation();
+    event.clipboardData.setData('text/plain', selection.toString());
+  }, {signal});
   const start = () => {
     if (signal.aborted || current || request) return;
     observer?.disconnect(); turn(1);
   };
   target.setAttribute('aria-busy', 'true');
   signal.addEventListener('abort', () => {
-    observer?.disconnect(); request?.abort(); request = undefined;
-    previousImage = undefined; shown = undefined;
-  }, { once: true });
+    observer?.disconnect(); resize.disconnect(); cancelRefinement(); request?.abort(); request = undefined;
+    disposePage(previousPage); disposePage(shown); previousPage = undefined; shown = undefined;
+  }, {once:true});
   if (typeof IntersectionObserver === 'undefined') start();
-  else { observer = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting)) start(); }, { rootMargin: '120px' }); observer.observe(target); }
+  else { observer = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting)) start(); }, {rootMargin:'120px'}); observer.observe(target); }
   return {
     page: () => current || 1,
     async prepareExport(): Promise<void> {
-      // The exported board also includes cards that have never entered the viewport.
       if (!current && !loading) start();
       await loading;
       signal.throwIfAborted();
-      if (!current) throw new Error('PDF 预览未能加载，请重试后再导出 PNG');
+      if (!current) throw new Error('PDF 页面未能加载，请重试后再导出 PNG');
     },
   };
 }

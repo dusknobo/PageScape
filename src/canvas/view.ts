@@ -9,7 +9,7 @@ import { canvasContentBounds, canvasVisibility, layoutTree } from './scene-featu
 import { inkStrokes, setInkStrokes } from './ink';
 import { createInkView } from './ink-view';
 import { createCanvasNavigation } from './navigation';
-import { mountPdfCardPreview } from './pdf-preview';
+import { mountPdfCardPreview, pdfOpenControl } from './pdf-preview';
 import { parseCardTags } from './card-tags';
 import { canAutoPreview, mountWebCard } from './web-preview';
 
@@ -290,6 +290,7 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
     if (scene) boardSelect.value = scene.id;
   }
   function updateSelection(): void {
+    root.classList.toggle('scv-connecting', connectMode);
     ink.syncEnabled();
     for (const [id, view] of nodeViews) view.element.classList.toggle('scv-selected', selected.has(id));
     for (const [id, view] of edgeViews) view.group.classList.toggle('scv-edge-selected', id === selectedEdge);
@@ -556,6 +557,14 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
       target.append(player); return;
     }
     const link = resourceLink(url, '打开附件');
+    if (pdf) {
+      // External files keep an explicit link without fetching third-party content.
+      const holder = el('div', 'scv-pdf-holder');
+      const face = el('div', 'scv-pdf-preview scv-pdf-remote');
+      const icon = svg('svg', {viewBox:'0 0 24 24', width:'36', height:'36', fill:'none', stroke:'currentColor', 'stroke-width':'1.5', 'aria-hidden':'true'});
+      icon.append(svg('path', {d:'M5 3h9l5 5v13H5z M14 3v6h5 M9 13h6 M9 17h5'}));
+      face.append(icon); holder.append(face, pdfOpenControl(link, signal)); target.append(holder); return;
+    }
     if (media === 'image') {
       const image = el('img', 'scv-media-image');
       image.alt = item.titleHidden ? '图片' : item.displayTitle || item.name || '图片'; image.draggable = false;
@@ -789,7 +798,7 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
     controls.get('snapToGrid')!.focus();
   }
   function showContext(event: MouseEvent): void {
-    if (!scene || (event.target instanceof Element && event.target.closest('.scv-native-editor'))) return;
+    if (!scene || (event.target instanceof Element && event.target.closest('.scv-native-editor,.scv-pdf-text'))) return;
     event.preventDefault(); closeMenu?.();
     const target = event.target instanceof Element ? event.target : null; const nodeId = target?.closest<HTMLElement>('[data-scv-node-id]')?.dataset.scvNodeId;
     const edgeId = target?.closest<SVGElement>('[data-edge-id]')?.dataset.edgeId;
@@ -923,7 +932,7 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
   stage.addEventListener('pointerdown', event => {
     if (!scene || closeDialog || gesture || ink.drawing || (event.button !== 0 && event.button !== 1)) return;
     const target = event.target instanceof Element ? event.target : null;
-    if (target?.closest('.scv-native-editor,.scv-node-tools,.scv-editor-close,.scv-pdf-holder button,a,video,audio,iframe,webview')) return;
+    if (target?.closest('.scv-native-editor,.scv-node-tools,.scv-editor-close,.scv-pdf-controls,.scv-media-preview button,a,video,audio,iframe,webview')) return;
     closeMenu?.();
     if (target?.closest('.scv-zoom-tools')) return;
     if (event.button === 1 || (space && !editing(event.target))) { stage.focus({ preventScroll: true }); startGesture('pan', event); return; }
@@ -946,6 +955,13 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
       if (target?.closest('.scv-node-resize')) {
         if (!mutable()) return;
         selectNode(id); startGesture('resize', event, { nodeId: id }); return;
+      }
+      const reader = target?.closest<HTMLElement>('.scv-pdf-preview');
+      if (reader) {
+        selectNode(id, event.shiftKey);
+        if (reader.tabIndex === 0 && reader !== document.activeElement) reader.focus({preventScroll:true});
+        // Leave the native pointer sequence intact for PDF text selection.
+        return;
       }
       if (target?.closest('.scv-node-header')) {
         stage.focus({ preventScroll: true }); selectNode(id, event.shiftKey && !selected.has(id));
@@ -1039,7 +1055,7 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
   stage.addEventListener('pointercancel', cancelGesture, { signal: lifetime.signal });
   stage.addEventListener('dblclick', event => {
     const target = event.target instanceof Element ? event.target : null;
-    if (target?.closest('.scv-native-editor,a,button,video,audio,iframe,webview')) return;
+    if (target?.closest('.scv-native-editor,.scv-pdf-holder,a,button,video,audio,iframe,webview')) return;
     const edgeId = target?.closest<SVGElement>('[data-edge-id]')?.dataset.edgeId;
     if (edgeId) {
       const edge = scene?.edges.find(item => item.id === edgeId);
@@ -1065,6 +1081,21 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
     clearTimeout(wheelTimer); wheelTimer = setTimeout(emit, 180);
   }, { passive: false, signal: lifetime.signal });
   root.addEventListener('keydown', event => {
+    if (event.target instanceof Element && event.target.closest('.scv-pdf-preview')) {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'c' && window.getSelection()?.toString()) {
+        event.stopPropagation(); return;
+      }
+      if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); return; }
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') {
+        const text = event.target.closest('.scv-pdf-preview')?.querySelector('.scv-pdf-text');
+        event.preventDefault(); event.stopPropagation();
+        if (text) document.getSelection()?.selectAllChildren(text);
+        return;
+      }
+      if (window.getSelection()?.toString() && ['Backspace','Delete'].includes(event.key)) {
+        event.preventDefault(); event.stopPropagation(); return;
+      }
+    }
     if (ink.active && !closeDialog && event.key === 'Escape' && !(event.target instanceof Element && event.target.closest('.scv-navigation'))) {
       event.preventDefault(); event.stopPropagation(); ink.exit(); stage.focus({preventScroll:true}); return;
     }

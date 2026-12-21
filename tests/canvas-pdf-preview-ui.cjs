@@ -11,17 +11,20 @@ const pdfRoot = path.join(resources, 'stage/protyle/js/pdf');
 const base = 'http://127.0.0.1:28087';
 function pdfFixture(paddingBytes = 0) {
   let text = '%PDF-1.4\n'; const offsets = [0];
-  const commands = '1 0 0 rg 20 20 100 60 re f\n0 0 1 rg 160 100 90 90 re f\n';
+  const commands = '1 0 0 rg 20 20 100 60 re f\n0 0 1 rg 160 100 90 90 re f\n' +
+    '0 0 0 rg BT /F1 16 Tf 20 215 Td (PageScape reader) Tj ET\n';
+  const secondPage = commands + '0 1 0 rg 20 160 70 40 re f\n';
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R >>',
     '<< /Type /Pages /Count 3 /Kids [3 0 R 4 0 R 5 0 R] >>',
-    ...[0, 1, 2].map(() => '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 320 240] /Resources << >> /Contents 6 0 R >>'),
-    `<< /Length ${commands.length} >>\nstream\n${commands}endstream`,
+    ...[6, 7, 6].map(stream => `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 320 240] /Resources << /Font << /F1 8 0 R >> >> /Contents ${stream} 0 R >>`),
+    ...[commands, secondPage].map(content => `<< /Length ${content.length} >>\nstream\n${content}endstream`),
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>',
   ];
   objects.forEach((object, index) => { offsets.push(text.length); text += `${index + 1} 0 obj\n${object}\nendobj\n`; });
   if (paddingBytes) {
     offsets.push(text.length);
-    text += `7 0 obj\n<< /Length ${paddingBytes} >>\nstream\n` + ' '.repeat(paddingBytes) + '\nendstream\nendobj\n';
+    text += `${offsets.length - 1} 0 obj\n<< /Length ${paddingBytes} >>\nstream\n` + ' '.repeat(paddingBytes) + '\nendstream\nendobj\n';
   }
   const xref = text.length;
   text += `xref\n0 ${offsets.length}\n0000000000 65535 f \n` + offsets.slice(1).map(offset => String(offset).padStart(10, '0') + ' 00000 n \n').join('');
@@ -44,7 +47,7 @@ function pdfFixture(paddingBytes = 0) {
     await context.route('**/*', async route => {
       const url = new URL(route.request().url());
       if (url.origin !== base) throw new Error('Preview attempted an external request: ' + url.href);
-      if (url.pathname === '/') return route.fulfill({ contentType: 'text/html', body: '<!doctype html><style>.card{width:340px;min-height:260px}.scv-pdf-thumbnail{display:block;max-width:340px;max-height:300px}</style><div id="root"></div>' });
+      if (url.pathname === '/') return route.fulfill({ contentType: 'text/html', body: '<!doctype html><style>#root .card{width:340px;height:260px;position:relative}</style><div id="root"></div>' });
       if (url.pathname === '/stage/protyle/js/webview-compat.js') return route.fulfill({ contentType: 'application/javascript', body: await fs.readFile(path.join(resources, 'stage/protyle/js/webview-compat.js')) });
       if (url.pathname.startsWith('/stage/protyle/js/pdf/')) {
         const relative = decodeURIComponent(url.pathname.slice('/stage/protyle/js/pdf/'.length));
@@ -64,22 +67,21 @@ function pdfFixture(paddingBytes = 0) {
       throw new Error('Unexpected request: ' + url.href);
     });
     await page.goto(base + '/');
+    await page.addStyleTag({path: path.join(root, 'src/canvas/styles.css')});
     await page.addScriptTag({ content: bundle.outputFiles[0].text });
     await page.evaluate(() => {
       window.previewAbort = new AbortController();
-      const target = document.createElement('div'); target.id = 'preview'; target.className = 'card';
+      const target = document.createElement('div'); target.id = 'preview'; target.className = 'card scv-pdf-holder';
       document.getElementById('root').append(target);
       PdfCardPreview.mountPdfCardPreview(target, '/assets/large.pdf', previewAbort.signal);
     });
-    const image = page.locator('#preview img');
-    await image.waitFor({ timeout: 25000 });
-    await image.evaluate(image => image.decode());
-    assert.equal(await image.getAttribute('alt'), 'PDF 首页预览');
-    assert.equal(await image.getAttribute('title'), '第 1 页 · 共 3 页');
-    assert.equal((await page.locator('#preview').innerText()).trim(), '', 'The page count belongs in the tooltip, not beneath the PDF');
-    const pixels = await image.evaluate(image => {
-      const canvas = document.createElement('canvas'); canvas.width = image.naturalWidth; canvas.height = image.naturalHeight;
-      const context = canvas.getContext('2d'); context.drawImage(image, 0, 0);
+    const firstCanvas = page.locator('#preview canvas.scv-pdf-page');
+    await firstCanvas.waitFor({ timeout: 25000 });
+    assert.equal(await firstCanvas.getAttribute('aria-label'), 'PDF 首页预览');
+    assert.equal(await firstCanvas.getAttribute('title'), '第 1 页 · 共 3 页');
+    assert.equal((await page.locator('#preview .scv-pdf-position').innerText()).trim(), '', 'No extra page count below the PDF');
+    const pixels = await firstCanvas.evaluate(canvas => {
+      const context = canvas.getContext('2d');
       const data = context.getImageData(0, 0, canvas.width, canvas.height).data;
       let red = 0, blue = 0;
       for (let i = 0; i < data.length; i += 4) { if (data[i] > 200 && data[i + 1] < 50 && data[i + 2] < 50) red++; if (data[i] < 50 && data[i + 1] < 50 && data[i + 2] > 200) blue++; }
@@ -92,13 +94,14 @@ function pdfFixture(paddingBytes = 0) {
     const previous = page.locator('#preview [aria-label="上一页"]');
     const next = page.locator('#preview [aria-label="下一页"]');
     const displayed = async number => {
-      await page.locator('#preview img[data-page="' + number + '"]').waitFor({ timeout: 10000 });
+      await page.locator('#preview canvas.scv-pdf-page[data-page="' + number + '"]').waitFor({ timeout: 10000 });
       assert.equal(await previous.isDisabled(), number === 1);
       assert.equal(await next.isDisabled(), number === 3);
       assert.equal(await page.locator('#preview .scv-pdf-position').getAttribute('data-position'), number + ' / 3');
     };
     const initialRequests = report.requests.length;
     await displayed(1);
+    await page.locator('#preview').hover();
     await next.click(); await displayed(2);
     await next.press('ArrowRight'); await displayed(3);
     await page.keyboard.press('PageDown'); await displayed(3);
@@ -123,11 +126,11 @@ function pdfFixture(paddingBytes = 0) {
     assert.equal(await retry.count(), 0);
     report.passed.push('A failed turn keeps the last page visible and retry renders the intended page');
     await page.evaluate(() => {
-      const target = document.createElement('div'); target.id = 'offscreen'; target.className = 'card'; target.style.marginTop = '3000px';
+      const target = document.createElement('div'); target.id = 'offscreen'; target.className = 'card scv-pdf-holder'; target.style.marginTop = '3000px';
       document.getElementById('root').append(target);
       window.offscreenAbort = new AbortController(); PdfCardPreview.mountPdfCardPreview(target, '/assets/broken.pdf', offscreenAbort.signal);
     });
-    assert.equal(await page.locator('#offscreen img').count(), 0);
+    assert.equal(await page.locator('#offscreen canvas').count(), 0);
     await page.evaluate(() => offscreenAbort.abort());
     report.passed.push('An offscreen card stays lazy and may be cancelled without reading the PDF');
     const offscreenExport = await page.evaluate(async () => {
@@ -136,7 +139,7 @@ function pdfFixture(paddingBytes = 0) {
       const preview = PdfCardPreview.mountPdfCardPreview(target, '/assets/large.pdf', controller.signal);
       const before = target.childElementCount;
       await preview.prepareExport();
-      const rendered = target.querySelector('img')?.naturalWidth;
+      const rendered = target.querySelector('canvas.scv-pdf-page')?.width;
       controller.abort();
       return { before, rendered, page: preview.page() };
     });
@@ -151,55 +154,193 @@ function pdfFixture(paddingBytes = 0) {
     await board.addStyleTag({path: path.join(root, 'src/canvas/styles.css')});
     await board.addScriptTag({content:viewBundle.outputFiles[0].text});
     await board.evaluate(() => {
-      const element = document.getElementById('root'); element.style.height = '760px';
+      const element = document.getElementById('root'); element.style.height = '760px'; element.className = 'scv-inline';
       const noop = () => {};
-      window.editor = Cards.createCanvasView({element, inline:true, onChange:noop, onOpenDocument:noop,
+      window.opened = []; window.edits = [];
+      window.editor = Cards.createCanvasView({element, inline:true, onChange:scene => edits.push(scene), onOpenDocument:noop,
         onAddDocument:noop, onImportChildren:noop, onChooseBoard:noop, onNewBoard:noop, onRenameBoard:noop,
         onSave:noop, onReload:noop, onSaveCopy:noop, onRefresh:noop, onDrop:noop, renderPreview:()=>noop,
-        onOpenPdf:async (file, page) => { window.opened = {file, page}; }});
-      editor.setScene({version:1, id:'pdf-export', title:'PDF export', revision:null, updatedAt:Date.now(),
+        onOpenPdf:async (file, page) => { opened.push({file, page}); }});
+      editor.setScene({version:1, id:'pdf-export', title:'PDF 预览', revision:null, updatedAt:Date.now(),
         viewport:{x:20,y:15,zoom:1}, edges:[], nodes:['visible','later'].map((id, i) => ({
-          id, kind:'file', file:'assets/large.pdf', name:'Test PDF', mediaType:'pdf', color:'neutral',
+          id, kind:'file', file:'assets/large.pdf', name:'色块示例.pdf', mediaType:'pdf', color:'neutral',
           x: i * 1500, y:0, width:360, height:340,
         }))});
+      editor.setStatus('');
     });
     const visible = board.locator('[data-scv-node-id="visible"]');
     const later = board.locator('[data-scv-node-id="later"]');
-    await visible.locator('img[data-page="1"]').hover({timeout:15000});
-    await visible.getByRole('button',{name:'下一页'}).click();
-    await visible.locator('img[data-page="2"]').click();
-    assert.deepEqual(await board.evaluate(() => window.opened), {file:'assets/large.pdf', page:2});
-    assert.equal(await later.locator('img').count(), 0);
+    const preview = visible.locator('.scv-pdf-preview');
+    const canvas = preview.locator('canvas.scv-pdf-page');
+    const open = visible.locator('.scv-pdf-holder button.scv-pdf-open[aria-label="打开附件"]');
+    const pageAt = number => preview.locator('canvas.scv-pdf-page[data-page="' + number + '"]').waitFor({timeout:15000});
+    const noOpen = async () => assert.deepEqual(await board.evaluate(() => opened), [], 'Only the explicit PDF open button should launch the viewer');
+    const drag = async (target, dx, dy) => {
+      const box = await target.boundingBox();
+      const x = box.x + box.width / 2, y = box.y + box.height / 2;
+      await board.mouse.move(x, y);
+      await board.mouse.down();
+      await board.mouse.move(x + dx, y + dy, {steps:8});
+      await board.mouse.up();
+    };
+    await pageAt(1);
+    assert.ok(await preview.evaluate(el => el.tabIndex === 0 && !el.matches('button,a,[role="button"],[role="link"]')));
+    await preview.click();
+    assert.ok(await visible.evaluate(el => el.classList.contains('scv-selected')));
+    assert.ok(await preview.evaluate(el => el === document.activeElement), 'Click should focus the reader for keyboard navigation');
+    await preview.dblclick();
+    await noOpen();
+    const text = preview.locator('.scv-pdf-text span').filter({hasText:'PageScape reader'}).first();
+    await text.waitFor({timeout:10000});
+    const line = await text.boundingBox();
+    const mid = line.y + line.height / 2;
+    await board.mouse.dblclick(line.x + line.width / 4, mid);
+    assert.equal(await board.evaluate(() => getSelection().toString().trim()), 'PageScape');
+    assert.equal(await board.locator('.scv-node').count(), 2, 'Double-clicking a PDF must not create a note');
+    // Collapse the previous word selection before starting a fresh drag.
+    await board.mouse.click(line.x + line.width * 0.85, mid);
+    await board.mouse.move(line.x + 1, mid);
+    await board.mouse.down();
+    await board.mouse.move(line.x + line.width - 1, mid, {steps:12});
+    await board.mouse.up();
+    // Exercise the reader copy handler with a private DataTransfer, leaving the system clipboard alone.
+    const copied = await preview.evaluate(element => {
+      const clipboardData = new DataTransfer();
+      const event = new ClipboardEvent('copy', {bubbles:true, cancelable:true, clipboardData});
+      document.activeElement.dispatchEvent(event);
+      return {focused:document.activeElement === element, selection:getSelection().toString().trim(), plain:clipboardData.getData('text/plain').trim()};
+    });
+    assert.deepEqual(copied, {focused:true, selection:'PageScape reader', plain:'PageScape reader'});
+    assert.equal(await text.evaluate(el => el.dispatchEvent(new DragEvent('dragstart', {bubbles:true, cancelable:true}))), false,
+      'Dragging a selected PDF link cannot reach canvas drop handling');
+    assert.ok(await text.evaluate(el => el.dispatchEvent(new MouseEvent('contextmenu', {bubbles:true, cancelable:true, button:2}))));
+    await noOpen();
+    report.passed.push('Click selects the card, double-click selects a word, and dragging copies real PDF text without opening a file or creating a note');
+
+    await board.keyboard.press('Control+a');
+    assert.equal(await board.evaluate(() => getSelection().toString().trim()), 'PageScape reader');
+    await board.keyboard.press('Delete');
+    assert.equal(await board.locator('.scv-node').count(), 2, 'Deleting a PDF text selection must not remove cards');
+    await board.keyboard.press('Enter');
+    await board.keyboard.press('Space');
+    await board.keyboard.press('ArrowRight'); await pageAt(2);
+    await board.keyboard.press('PageDown'); await pageAt(3);
+    await board.keyboard.press('ArrowLeft'); await pageAt(2);
+    await preview.hover();
+    await visible.getByRole('button',{name:'上一页'}).click(); await pageAt(1);
+    await visible.getByRole('button',{name:'下一页'}).click(); await pageAt(2);
+    const zoom = async action => {
+      await preview.hover();
+      await visible.locator('button.scv-pdf-' + action).click();
+      await visible.locator('.scv-pdf-holder[aria-busy="false"]').waitFor({timeout:15000});
+      await pageAt(2);
+      return (await canvas.boundingBox()).width;
+    };
+    const originalWidth = (await canvas.boundingBox()).width;
+    const originalTextWidth = (await text.boundingBox()).width;
+    const enlarged = await zoom('zoom-in');
+    assert.ok(enlarged > originalWidth);
+    const textScale = (await text.boundingBox()).width / originalTextWidth;
+    assert.ok(Math.abs(textScale - enlarged / originalWidth) < 0.02, 'Selectable text must scale with the PDF page');
+    const scroll = await preview.evaluate(el => el.scrollLeft);
+    await drag(preview, -20, 0);
+    assert.ok(await preview.evaluate(el => el.scrollLeft) > scroll, 'Dragging a zoomed page must pan inside the reader');
+    assert.ok(await zoom('zoom-out') < enlarged);
+    assert.ok(await zoom('zoom-in') > originalWidth);
+    assert.ok(Math.abs(await zoom('fit') - originalWidth) < 1);
+    await preview.evaluate(el => el.dispatchEvent(new WheelEvent('wheel', {bubbles:true, cancelable:true, ctrlKey:true, deltaY:-95,
+      clientX:el.getBoundingClientRect().x+65, clientY:el.getBoundingClientRect().y+55})));
+    assert.ok((await canvas.boundingBox()).width > originalWidth);
+    await zoom('zoom-in');
+    await board.waitForFunction(() => document.querySelector('[data-scv-node-id="visible"] .scv-pdf-page').width > 600, undefined, {timeout:12000});
+    assert.ok(await text.isVisible(), 'An upgraded page must retain its selectable text');
+    assert.ok(Math.abs(await zoom('fit') - originalWidth) < 1);
+    assert.equal(await board.evaluate(() => edits.length), 0, 'Selecting, zooming and paging must not change the scene');
+    await noOpen();
+    report.passed.push('Keyboard navigation, pager arrows and in-card zoom and fit keep the PDF in place without editing the board');
+
+    const layout = () => board.evaluate(() => {
+      const {nodes, viewport} = edits.at(-1);
+      return {nodes: nodes.map(({x,y}) => [x,y]), viewport};
+    });
+    await drag(visible.locator('.scv-node-header'), 250, 95);
+    const moved = [[250, 95], [1500, 0]];
+    assert.deepEqual(await layout(), {nodes:moved, viewport:{x:20, y:15, zoom:1}});
+    await preview.click();
+    await board.keyboard.down('Space');
+    try { await drag(preview, 90, 30); } finally { await board.keyboard.up('Space'); }
+    const panned = {nodes:moved, viewport:{x:110, y:45, zoom:1}};
+    assert.deepEqual(await layout(), panned);
+    await noOpen();
+    report.passed.push('Dragging the PDF header moves just its card, while Space-dragging the page moves only the viewport');
+
+    await board.getByRole('button', {name:'手写', exact:true}).click();
+    await board.getByRole('button', {name:'紫色笔迹'}).click();
+    await board.getByLabel('笔迹粗细').fill('6');
+    const box = await preview.boundingBox();
+    const session = await context.newCDPSession(board);
+    const pen = (type, dx, dy) => session.send('Input.dispatchMouseEvent', {
+      type, pointerType:'pen', x:box.x + dx, y:box.y + dy, button:'left',
+      buttons:type === 'mouseReleased' ? 0 : 1, force:type === 'mouseReleased' ? 0 : 0.8,
+    });
+    await pen('mousePressed', 104, 83);
+    await pen('mouseMoved', 117, 101);
+    await pen('mouseMoved', 147, 60);
+    await pen('mouseReleased', 147, 60);
+    assert.equal(await board.locator('.scv-ink-layer path').count(), 1);
+    assert.deepEqual(await layout(), panned);
+    await board.getByRole('button', {name:'完成', exact:true}).click();
+    await pageAt(2);
+    await preview.hover();
+    await noOpen();
+    assert.equal(await open.count(), 1);
+    await drag(open, 8, 0);
+    await noOpen();
+    const secondLine = await text.boundingBox();
+    await board.mouse.dblclick(secondLine.x + secondLine.width / 4, secondLine.y + secondLine.height / 2);
+    assert.equal(await board.evaluate(() => getSelection().toString().trim()), 'PageScape');
+    await noOpen();
+    await fs.mkdir(path.join(root, '.qa'), {recursive:true});
+    await board.screenshot({path:path.join(root, '.qa/canvas-pdf-guard.png'), animations:'disabled'});
+    await open.click();
+    const expectedOpen = [{file:'assets/large.pdf', page:2}];
+    assert.deepEqual(await board.evaluate(() => opened), expectedOpen);
+    report.passed.push('Pen input draws over a PDF without moving or opening it, and only the dedicated button opens page two');
+    assert.equal(await later.locator('canvas.scv-pdf-page').count(), 0);
     const more = board.getByRole('button',{name:/^(更多工具|收起工具)$/});
     if (await more.getAttribute('aria-expanded') !== 'true') await more.click();
     const download = board.waitForEvent('download', {timeout:15000});
     await board.getByRole('button', {name:'导出 PNG', exact:true}).click();
     const bytes = await fs.readFile(await (await download).path());
     assert.equal(bytes.subarray(0,8).toString('hex'), '89504e470d0a1a0a');
-    assert.equal(await visible.locator('img').getAttribute('data-page'), '2');
-    assert.equal(await later.locator('img').getAttribute('data-page'), '1');
-    const redPixels = await board.evaluate(async url => {
+    assert.equal(await canvas.getAttribute('data-page'), '2');
+    assert.equal(await later.locator('canvas.scv-pdf-page').getAttribute('data-page'), '1');
+    const pdfPixels = await board.evaluate(async url => {
       const img = new Image(); img.src = url; await img.decode();
       const canvas = document.createElement('canvas'); canvas.width = img.width; canvas.height = img.height;
       const ctx = canvas.getContext('2d'); ctx.drawImage(img, 0, 0);
-      const counts = [0, 0];
+      const red = [0, 0], green = [0, 0];
       const data = ctx.getImageData(0,0,img.width,img.height).data;
       for (let i=0; i<data.length; i+=4) {
-        if (data[i]>200 && data[i+1]<50 && data[i+2]<50) counts[Number(i/4%img.width >= img.width/2)]++;
+        const side = Number(i/4%img.width >= img.width/2);
+        if (data[i]>200 && data[i+1]<50 && data[i+2]<50) red[side]++;
+        if (data[i]<50 && data[i+1]>200 && data[i+2]<50) green[side]++;
       }
-      return counts;
+      return {red, green};
     }, 'data:image/png;base64,' + bytes.toString('base64'));
-    assert.ok(redPixels.every(count => count > 1000), 'Expected PDF pixels in both halves of the exported board');
+    assert.ok(pdfPixels.red.every(count => count > 1000), 'Expected PDF pixels in both halves of the exported board');
+    assert.ok(pdfPixels.green[0] > 1000 && pdfPixels.green[1] === 0, 'Only the visible card should show the page-two green marker');
+    assert.deepEqual(await board.evaluate(() => opened), expectedOpen);
     await board.evaluate(() => editor.dispose());
     await board.close();
-    report.passed.push('Canvas click opens the displayed PDF page and PNG includes both visible and offscreen cards');
+    report.passed.push('PNG preserves the displayed second page and the first page of the offscreen card without opening another attachment');
     await page.evaluate(() => {
-      const target = document.createElement('div'); target.id = 'oversize'; target.className = 'card';
+      const target = document.createElement('div'); target.id = 'oversize'; target.className = 'card scv-pdf-holder';
       document.getElementById('root').prepend(target); window.hugeAbort = new AbortController();
       PdfCardPreview.mountPdfCardPreview(target, '/assets/huge-no-range.pdf', hugeAbort.signal);
     });
     await page.locator('#oversize').getByText(/读取量超出限制/).waitFor({ timeout: 10000 });
-    assert.equal(await page.locator('#oversize img').count(), 0);
+    assert.equal(await page.locator('#oversize canvas').count(), 0);
     report.passed.push('A large server response without range support is rejected before buffering the document');
     await page.evaluate(() => { previewAbort.abort(); hugeAbort.abort(); });
     assert.deepEqual(report.errors, []);

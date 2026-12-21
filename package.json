@@ -1,6 +1,6 @@
 {
   "name": "pagescape",
-  "version": "0.9.1-dev.20261221",
+  "version": "0.9.2-dev.20261221",
   "private": true,
   "type": "module",
   "description": "PageScape for SiYuan: live child-document cards and shared inline Canvas",
