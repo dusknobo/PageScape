@@ -9,7 +9,8 @@ export function showCanvasReferences(anchor: HTMLElement, store: CanvasStore, do
   if (!/^\d{14}-[a-z0-9]{7}$/.test(docId)) return;
   const dialog = canvasDialog(anchor, '画布反向引用', options.signal);
   const list = dialog.doc.createElement('div'); list.className = 'scv-reference-results';
-  dialog.panel.append(list, dialog.button('关闭', dialog.close), dialog.status);
+  const close = dialog.button('关闭', dialog.close); close.classList.add('scv-reference-close');
+  dialog.panel.append(list, dialog.status, close);
   dialog.status.textContent = '正在检查已打开笔记本中的画布…';
   let found = 0, unreadable = 0;
   const add = (label: string, open: () => void) => {

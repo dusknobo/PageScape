@@ -1,10 +1,13 @@
-.scv-root {
+/* Feature dialogs also mount on document.body, tab hosts and inline frames. */
+.scv-root, .scv-feature-overlay {
   --scv-accent: var(--b3-theme-primary, #3575d3);
   --scv-foreground: var(--b3-theme-on-background, #222);
   --scv-muted: var(--b3-theme-on-surface, #777);
   --scv-background: var(--b3-theme-background, #fff);
   --scv-surface: var(--b3-theme-surface, #f2f3f5);
   --scv-border: var(--b3-border-color, rgba(120, 125, 135, .24));
+}
+.scv-root {
   display: flex; flex-direction: column; width: 100%; height: 100%; min-width: 0; min-height: 280px;
   position: relative; overflow: hidden; outline: none; color: var(--scv-foreground);
   font: 13px/1.45 var(--b3-font-family, system-ui, sans-serif); background: var(--scv-background);
@@ -32,14 +35,6 @@
 .scv-follow-badge { margin-inline-start: auto; padding: 1px 5px; border-radius: 4px; font-size: 10px; font-weight: normal; color: var(--b3-theme-error, #c55); background: var(--scv-background); }
 .scv-node-group.scv-collapsed-group { background-color: var(--scv-background); }
 .scv-node-group.scv-collapsed-group .scv-node-header { height: 100%; }
-.scv-feature-overlay { position: fixed; z-index: 2050; }
-.scv-feature-dialog { display: flex; flex-direction: column; gap: 10px; width: min(540px, 90vw); max-height: min(680px, 85vh); overflow: auto; }
-.scv-feature-dialog input, .scv-feature-dialog select { min-width: 0; max-width: 100%; padding: 7px; border: 1px solid var(--b3-border-color, #ccc); border-radius: 5px; font: inherit; color: var(--b3-theme-on-background); background: var(--b3-theme-background); }
-.scv-feature-dialog > strong { font-size: 17px; }
-.scv-feature-dialog p { margin: 0; font-size: 12px; line-height: 1.6; }
-.scv-feature-status { color: var(--b3-theme-on-surface, #777); }
-.scv-reference-results { max-height: 360px; overflow: auto; }
-.scv-reference-result { display: block; width: 100%; margin: 4px 0; padding: 10px; text-align: left; border: 1px solid var(--b3-border-color, #ddd); white-space: normal; }
 .scv-root *, .scv-root *::before, .scv-root *::after { box-sizing: border-box; }
 .scv-root [hidden] { display: none !important; }
 .scv-toolbar { position: relative; z-index: 10; flex: 0 0 auto; padding: 8px 12px; border-bottom: 1px solid var(--scv-border); background: var(--scv-background); }
@@ -135,12 +130,24 @@
 .scv-status[data-tone="error"] { color: var(--b3-theme-error, #c34f40); }
 .scv-status[data-tone="conflict"] { color: #ba8738; font-weight: 600; }
 .scv-help { margin-inline-start: auto; }
-.scv-dialog-overlay { position: absolute; inset: 0; z-index: 100; display: flex; align-items: center; justify-content: center; padding: 18px; background: rgba(0, 0, 0, .2); }
-.scv-dialog { display: flex; flex-direction: column; gap: 15px; width: min(420px, 100%); padding: 22px; border: 1px solid var(--scv-border); border-radius: 10px; background: var(--scv-background); box-shadow: 0 8px 40px rgba(0, 0, 0, .18); }
+.scv-dialog-overlay { position: absolute; inset: 0; z-index: 100; display: flex; align-items: center; justify-content: center; padding: 18px; background: var(--b3-mask-background, rgba(0, 0, 0, .2)); }
+.scv-dialog { display: flex; flex-direction: column; gap: 15px; width: min(420px, 100%); padding: 22px; border: 1px solid var(--scv-border); border-radius: 10px; color: var(--scv-foreground); background: var(--scv-background); box-shadow: var(--b3-dialog-shadow, 0 8px 40px rgba(0, 0, 0, .18)); }
 .scv-dialog-title { font-size: 15px; font-weight: 600; }
 .scv-dialog-input { width: 100%; min-width: 0; padding: 8px 10px; border: 1px solid var(--scv-border); border-radius: 5px; color: var(--scv-foreground); background: var(--scv-background); font: inherit; }
 .scv-dialog-buttons { display: flex; justify-content: flex-end; gap: 8px; }
 .scv-dialog-buttons .scv-button:last-child { color: var(--b3-theme-on-primary, #fff); background: var(--scv-accent); }
+/* Keep the nested destination chooser (z-index 110) above the embed dialog. */
+.scv-feature-overlay { position: fixed; font: 14px/1.5 var(--b3-font-family, system-ui, sans-serif); }
+.scv-feature-overlay, .scv-feature-overlay * { box-sizing: border-box; }
+.scv-feature-dialog { gap: 12px; max-height: min(680px, 85vh); overflow: auto; }
+.scv-feature-dialog input, .scv-feature-dialog select { min-width: 0; max-width: 100%; padding: 7px; border: 1px solid var(--scv-border); border-radius: 5px; font: inherit; color: var(--scv-foreground); background: var(--scv-background); }
+.scv-feature-dialog > strong { font-size: 17px; }
+.scv-feature-dialog p { margin: 0; font-size: 13px; line-height: 1.6; }
+.scv-feature-status { color: var(--scv-muted); }
+.scv-reference-results { max-height: 360px; overflow: auto; }
+.scv-reference-results:empty { display: none; }
+.scv-feature-dialog .scv-reference-result { display: block; width: 100%; margin: 4px 0; padding: 10px; text-align: left; border: 1px solid var(--scv-border); white-space: normal; overflow-wrap: anywhere; }
+.scv-feature-dialog .scv-reference-close { align-self: flex-end; min-width: 68px; padding: 5px 14px; background: var(--scv-surface); border-color: var(--scv-border); font-size: 13px; }
 @media (max-width: 700px) {
   .scv-toolbar { padding: 7px; }
   .scv-meta, .scv-help { display: none; }
