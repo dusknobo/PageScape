@@ -1,5 +1,6 @@
 import type { CanvasEdge, CanvasNode, CanvasScene, CanvasSettings, NodeColor, NodeEnd, NodeSide } from './types';
 import { normalizeCardTags } from './card-tags';
+import { validateInk } from './ink';
 
 const SAFE_ID = /^[a-z0-9][a-z0-9_-]{0,127}$/;
 const DOC_ID = /^\d{14}-[a-z0-9]{7}$/;
@@ -10,7 +11,7 @@ const MAX_EDGES = 5_000;
 const MAX_TITLE = 300;
 const MAX_TEXT = 50_000;
 const MAX_TOTAL_TEXT = 2_000_000;
-const MAX_COORDINATE = 10_000_000;
+export const MAX_COORDINATE = 10_000_000;
 
 function object(value: unknown, label: string): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`${label}格式无效`);
@@ -94,9 +95,10 @@ function subpath(value: unknown): string | undefined {
   return result;
 }
 
-function extras(value: unknown): Record<string, unknown> | undefined {
+function extras(value: unknown, scope: 'scene' | 'item' = 'item'): Record<string, unknown> | undefined {
   if (value === undefined) return;
   const source = object(value, 'JSON Canvas 扩展');
+  if (scope === 'scene' && Object.hasOwn(source, 'pagescapeInk')) validateInk(source.pagescapeInk);
   const visit = (input: unknown, depth: number): unknown => {
     if (depth > 32) throw new Error('JSON Canvas 扩展嵌套过深');
     if (input === null || typeof input === 'string' || typeof input === 'boolean') return input;
@@ -262,7 +264,7 @@ export function normalizeScene(value: unknown): CanvasScene {
       settings[key as keyof CanvasSettings] = value;
     }
   }
-  const extra = extras(scene.jsonCanvas);
+  const extra = extras(scene.jsonCanvas, 'scene');
   if (scene.followParentId !== undefined && (typeof scene.followParentId !== 'string' || !DOC_ID.test(scene.followParentId))) throw new Error('自动跟随父文档 ID 无效');
   if (scene.followExcluded !== undefined && (!Array.isArray(scene.followExcluded) || scene.followExcluded.length > MAX_NODES || scene.followExcluded.some(item => typeof item !== 'string' || !DOC_ID.test(item)))) throw new Error('子页跟随排除列表无效');
   if (extra) totalText += JSON.stringify(extra).length;

@@ -1,6 +1,6 @@
 {
   "name": "pagescape",
-  "version": "0.8.0",
+  "version": "0.9.0-dev.20261221",
   "private": true,
   "type": "module",
   "description": "PageScape for SiYuan: live child-document cards and shared inline Canvas",
@@ -28,6 +28,8 @@
     "test:canvas-images": "node tests/canvas-image-picker-ui.cjs",
     "test:canvas-titles": "node tests/canvas-titles-ui.cjs",
     "test:canvas-navigation": "node tests/canvas-navigation-ui.cjs",
+    "test:canvas-ink": "node tests/canvas-ink-ui.cjs",
+    "test:canvas-ink-storage": "node tests/canvas-ink-storage-ui.cjs",
     "test:canvas-tags": "node tests/canvas-tags-ui.cjs",
     "test:canvas-web-preview": "node tests/canvas-web-preview-ui.cjs",
     "test:canvas-native-webview": "node tests/canvas-native-webview.cjs",

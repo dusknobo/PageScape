@@ -1,5 +1,6 @@
 import type { CanvasScene } from './types';
 import { createCanvasThumbnail } from './thumbnail';
+import { inkStrokes } from './ink';
 
 export interface CanvasDocumentCardOptions {
   element: HTMLElement;
@@ -35,6 +36,8 @@ export function createCanvasDocumentCard(options: CanvasDocumentCardOptions): ()
       [options.scene.nodes.filter(node => node.kind === 'link').length, '网页'],
       [options.scene.edges.length, '连线'],
     ];
+    const strokes = inkStrokes(options.scene);
+    if (strokes.length) metrics.push([strokes.length, '笔迹']);
     for (const [value, label] of metrics) {
       const count = make('span', 'scv-doc-card-count');
       count.append(make('strong', 'scv-doc-card-value', String(value)), doc.createTextNode(` ${label}`)); counts.append(count);

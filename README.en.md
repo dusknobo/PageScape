@@ -21,7 +21,13 @@ PageScape is a SiYuan plugin for live child-document previews and editable, docu
 - **Templates:** built-in study, paper-reading and module templates; save custom templates as native SiYuan canvas documents.
 - **Document-backed storage:** automatic saving, save-copy, conflict protection, JSON Canvas import/export and PNG export.
 
-## What's new in 0.8.0
+## Freehand drawing (local preview 0.9.0-dev.20261221)
+
+Click **手写** on an inline or standalone canvas. Choose a color and a width from 1 to 20 px, then draw with a mouse, stylus or finger. **橡皮** erases entire strokes. Undo and redo work for both tools. Drag with Space held to pan, or use Ctrl and the mouse wheel to zoom. Click **完成** or press Esc to return to the cards.
+
+Strokes save automatically with the board and appear in the minimap, thumbnail and PNG export. They stay in place when cards move or PDF pages change. The original notes and attachments stay intact. The pen uses a fixed width and does not recognize text. Public version 0.8.0 cannot display ink.
+
+## Media and tags
 
 - **PDF navigation** – Hover over a multi-page PDF and use the arrows. With the preview focused, press Left, Right, Page Up or Page Down. Click the preview to open the displayed page in SiYuan. PNG exports retain that page. Reopening the board resets the preview to page one.
 - **Reuse images** – Choose “选择思源已有图片” under More tools to find existing images by filename and reference up to 20 at once without uploading them again.
@@ -69,7 +75,7 @@ Double-click a text card to edit it. In a dedicated Canvas tab, document cards c
 - Search covers card metadata, text notes and loaded document previews, rather than the full text of every referenced document.
 - Reverse-reference results cover readable canvases in open notebooks and are separate from SiYuan's native backlink statistics.
 - JSON Canvas exchange preserves layout and SiYuan-specific metadata; it does not convert a SiYuan workspace into an Obsidian vault.
-- Mobile currently shows summaries. Freehand drawing and live collaborative editing are not included.
+- Mobile currently shows summaries. Live collaborative editing is not included.
 
 See the [detailed Chinese manual](https://github.com/dusknobo/PageScape/blob/main/docs/USAGE.zh-CN.md) for editing, templates, migration and recovery behavior.
 

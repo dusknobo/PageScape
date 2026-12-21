@@ -1,6 +1,6 @@
 import type { CanvasDocumentStore } from './document-store';
 import { canvasRequest, listCanvasNotebooks } from './document-api';
-import { createScene, normalizeScene } from './model';
+import { normalizeScene } from './model';
 import type { CanvasScene, CanvasTemplate, CanvasTemplates } from './types';
 import { canvasDialog } from './dialog';
 
@@ -18,10 +18,15 @@ export const BUILTIN_TEMPLATES: CanvasTemplate[] = [
   builtin('modules', '模块依赖', ['输入与边界条件', '核心模块', '求解流程', '输出', '参考文档']),
 ];
 
+function templateFromScene(scene: CanvasScene, name: string): CanvasTemplate {
+  const { id, updatedAt, nodes, edges, jsonCanvas } = scene;
+  return { id, name, updatedAt, nodes, edges, ...(jsonCanvas ? { jsonCanvas } : {}) };
+}
+
 /** User templates are native canvas documents, keeping media references and history alive. */
 export class CanvasTemplateLibrary implements CanvasTemplates {
   private known = new Set<string>();
-  constructor(private store: CanvasDocumentStore) {}
+  constructor(private store: Pick<CanvasDocumentStore, 'copy' | 'load'>) {}
   async list(): Promise<CanvasTemplate[]> {
     const books = await listCanvasNotebooks();
     if (!books.length) return structuredClone(BUILTIN_TEMPLATES);
@@ -46,7 +51,7 @@ export class CanvasTemplateLibrary implements CanvasTemplates {
       const attrs = await canvasRequest<Record<string, string>>('/api/attr/getBlockAttrs', { id });
       if (attrs[TEMPLATE_ATTR] !== '1') { this.known.delete(id); continue; }
       const scene = await this.store.load(id);
-      templates.push({ id: scene.id, name: scene.title.replace(/^模板：/, ''), updatedAt: scene.updatedAt, nodes: scene.nodes, edges: scene.edges });
+      templates.push(templateFromScene(scene, scene.title.replace(/^模板：/, '')));
     }
     return templates;
   }
@@ -63,7 +68,7 @@ export class CanvasTemplateLibrary implements CanvasTemplates {
     const attrs = await canvasRequest<Record<string, string>>('/api/attr/getBlockAttrs', { id: saved.id });
     if (attrs[TEMPLATE_ATTR] !== '1') throw new Error('模板画布已创建，但模板标记核对失败，请在文档树中检查新建文档');
     this.known.add(saved.id);
-    return { id: saved.id, name: name.trim(), updatedAt: saved.updatedAt, nodes: saved.nodes, edges: saved.edges };
+    return templateFromScene(saved, name.trim());
   }
   async remove(id: string): Promise<void> {
     if (!ID.test(id)) throw new Error('内置模板不能移除');
@@ -78,7 +83,7 @@ export function showTemplateLibrary(anchor: HTMLElement, library: CanvasTemplate
   const dialog = canvasDialog(anchor, '画布模板', options.signal);
   const select = dialog.doc.createElement('select'); select.setAttribute('aria-label', '选择画布模板');
   const name = dialog.doc.createElement('input'); name.placeholder = '新模板名称'; name.maxLength = 280; name.setAttribute('aria-label', '新模板名称');
-  const hint = dialog.doc.createElement('p'); hint.textContent = '添加模板会追加卡片。自定义模板保存为同目录的画布文档；原文与附件引用保持关联。';
+  const hint = dialog.doc.createElement('p'); hint.textContent = '添加模板会追加卡片、连线和笔迹。自定义模板保存为同目录的画布文档，原文与附件引用保持关联。';
   let templates: CanvasTemplate[] = []; let busy = false;
   const work = async (task: () => Promise<void>) => {
     if (busy || dialog.signal.aborted) return; busy = true; dialog.status.textContent = '正在处理…';

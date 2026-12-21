@@ -1,6 +1,22 @@
 import { newCanvasId, normalizeScene } from './model';
+import { inkBounds, inkStrokes, setInkStrokes, type InkStroke } from './ink';
+import { bounds } from './view-geometry';
 import type { CanvasNode, CanvasScene, CanvasTemplate, DocNode } from './types';
 import type { DocInfo } from '../types';
+
+export function canvasContentBounds(nodes: CanvasNode[], strokes: InkStroke[]) {
+  const ink = inkBounds(strokes);
+  return bounds(ink ? [...nodes, ink] : nodes);
+}
+
+export function translateStroke(stroke: InkStroke, dx: number, dy: number): InkStroke {
+  return { ...stroke, points: stroke.points.map((value, index) => value + (index % 2 ? dy : dx)) };
+}
+
+function appendOrigin(scene: CanvasScene) {
+  const box = canvasContentBounds(scene.nodes, inkStrokes(scene));
+  return box ? { x: box.x + box.width + 80, y: box.y } : { x: 0, y: 0 };
+}
 
 /** Folding only changes presentation; stored nodes, expanded sizes and edges stay intact. */
 export function canvasVisibility(scene: CanvasScene): { nodes: CanvasNode[]; representative: Map<string, CanvasNode> } {
@@ -94,8 +110,7 @@ export function reconcileChildren(scene: CanvasScene, parentId: string, children
     else if (node.followedFrom === parentId) node.detached = true;
   }
   const additions = children.filter(doc => !represented.has(doc.id) && !excluded.has(doc.id));
-  const startX = next.nodes.length ? Math.max(...next.nodes.map(node => node.x + node.width)) + 80 : 0;
-  const startY = next.nodes.length ? Math.min(...next.nodes.map(node => node.y)) : 0;
+  const { x: startX, y: startY } = appendOrigin(next);
   additions.forEach((doc, index) => next.nodes.push({ id: newCanvasId(), kind: 'doc', docId: doc.id, title: doc.title, followedFrom: parentId, detached: false,
     x: startX + (index % 3) * 350, y: startY + Math.floor(index / 3) * 290, width: 320, height: 250, color: 'neutral' }));
   return normalizeScene(next);
@@ -104,16 +119,20 @@ export function reconcileChildren(scene: CanvasScene, parentId: string, children
 export function appendTemplate(scene: CanvasScene, template: CanvasTemplate): { scene: CanvasScene; ids: string[] } {
   const next = structuredClone(scene); const mapping = new Map<string, string>();
   const mapped = (id: string) => { if (!mapping.has(id)) mapping.set(id, newCanvasId()); return mapping.get(id)!; };
-  const minX = template.nodes.length ? Math.min(...template.nodes.map(node => node.x)) : 0;
-  const minY = template.nodes.length ? Math.min(...template.nodes.map(node => node.y)) : 0;
-  const startX = next.nodes.length ? Math.max(...next.nodes.map(node => node.x + node.width)) + 80 : 0;
-  const startY = next.nodes.length ? Math.min(...next.nodes.map(node => node.y)) : 0;
+  const strokes = inkStrokes(template);
+  const box = canvasContentBounds(template.nodes, strokes);
+  const origin = appendOrigin(next);
+  const dx = origin.x - (box?.x ?? 0), dy = origin.y - (box?.y ?? 0);
   const nodes = structuredClone(template.nodes).map(node => {
-    const copy = { ...node, id: mapped(node.id), x: node.x - minX + startX, y: node.y - minY + startY, ...(node.groupId ? { groupId: mapped(node.groupId) } : {}) };
+    const copy = { ...node, id: mapped(node.id), x: node.x + dx, y: node.y + dy, ...(node.groupId ? { groupId: mapped(node.groupId) } : {}) };
     if (copy.kind === 'doc') { delete copy.followedFrom; delete copy.detached; }
     return copy;
   });
   next.nodes.push(...nodes);
   next.edges.push(...template.edges.map(edge => ({ ...structuredClone(edge), id: newCanvasId(), from: mapped(edge.from), to: mapped(edge.to) })));
+  if (strokes.length) {
+    const translated = strokes.map(stroke => translateStroke(stroke, dx, dy));
+    setInkStrokes(next, [...inkStrokes(next), ...translated]);
+  }
   return { scene: normalizeScene(next), ids: nodes.map(node => node.id) };
 }

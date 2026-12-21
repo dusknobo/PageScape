@@ -1,11 +1,13 @@
 import type { CanvasEdge, CanvasNode, CanvasPreview, CanvasScene, CanvasSummary, CanvasView, CanvasViewOptions, NodeColor, NodeSide, Point } from './types';
-import { extractDropIds, newCanvasId, normalizeScene } from './model';
+import { extractDropIds, MAX_COORDINATE, newCanvasId, normalizeScene } from './model';
 import { exportJsonCanvas } from './json-canvas';
 import { arrangeNodes, bounds, curve, nearestSide, portPoint, snapDelta, updateGroupMembership } from './view-geometry';
 import type { Arrangement } from './view-geometry';
 import { downloadBlob, renderNoteMarkdown, safeCanvasUrl } from './view-content';
 import { canvasPng } from './view-export';
-import { canvasVisibility, layoutTree } from './scene-features';
+import { canvasContentBounds, canvasVisibility, layoutTree } from './scene-features';
+import { inkStrokes, setInkStrokes } from './ink';
+import { createInkView } from './ink-view';
 import { createCanvasNavigation } from './navigation';
 import { mountPdfCardPreview } from './pdf-preview';
 import { parseCardTags } from './card-tags';
@@ -36,6 +38,11 @@ function svg<K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string,
   return result;
 }
 function clone(scene: CanvasScene): CanvasScene { return structuredClone(scene); }
+// setInkStrokes replaces the scene extension. Share it between history entries
+// so a long drawing is not duplicated in memory for every undo step.
+function historySnapshot({jsonCanvas, ...scene}: CanvasScene): CanvasScene {
+  return { ...structuredClone(scene), ...(jsonCanvas && {jsonCanvas}) };
+}
 function uid(prefix: string): string { return `${prefix}-${newCanvasId()}`; }
 function editing(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false;
@@ -145,7 +152,8 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
   zoomTools.append(zoomOut, zoomLabel, zoomIn, fit, fitSelected); stage.append(zoomTools);
   const bottom = el('footer', 'scv-bottom');
   const status = el('span', 'scv-status', '正在打开画布…'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
-  const help = el('span', 'scv-help', '空白拖动平移 · Ctrl/空格+滚轮缩放 · Shift+1/2适应 · Alt拖动复制 · 右键更多');
+  const defaultHelp = '空白拖动平移 · Ctrl/空格+滚轮缩放 · Shift+1/2适应 · Alt拖动复制 · 右键更多';
+  const help = el('span', 'scv-help', defaultHelp);
   bottom.append(status, help); root.append(header, stage, bottom); options.element.append(root);
 
   let scene: CanvasScene | undefined;
@@ -181,6 +189,35 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
     text: id => nodeViews.get(id)?.preview?.textContent || '',
   });
   boardRow.insertBefore(navigation.controls, meta);
+  const ink = createInkView({
+    stage, world, signal: lifetime.signal, scene: () => scene, writable: () => !readOnly(), toWorld,
+    canStart: () => !space && !gesture && !closeDialog && !disposed,
+    onMode(active) {
+      help.textContent = active ? '空格拖动平移 · Ctrl+滚轮缩放 · 橡皮擦除整笔 · Esc 完成' : defaultHelp;
+      if (active) {
+        cancelGesture(); finishNotes(); finishDocumentEditors(); closeMenu?.();
+        connectMode = boxMode = false; connectFrom = undefined;
+        connect.setAttribute('aria-pressed', 'false'); marqueeMode.setAttribute('aria-pressed', 'false');
+        selected.clear(); selectedEdge = undefined; updateSelection();
+      }
+      updateEmpty();
+    },
+    onChange(strokes) {
+      if (!scene || !mutable() || disposed) return;
+      // Preflight the whole scene's size limit without mutating the live board.
+      const next = { ...scene };
+      setInkStrokes(next, strokes);
+      normalizeScene(next);
+      checkpoint(scene); scene = next;
+      ink.render(); updateEmpty(); emit();
+    },
+    error: message => setStatus(message, 'error'),
+  });
+  actionRow.insertBefore(ink.toggle, connect);
+  header.append(ink.tools);
+  function updateEmpty() {
+    empty.hidden = !scene || ink.active || scene.nodes.length > 0 || inkStrokes(scene).length > 0;
+  }
   const resizeObserver = new ResizeObserver(() => { if (scene && !disposed) navigation.update(scene, canvasVisibility(scene).nodes); });
   resizeObserver.observe(stage);
 
@@ -195,7 +232,7 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
     try { callback(); } catch (error) { setStatus(error instanceof Error ? error.message : '操作失败，请重试', 'error'); }
   }
   function checkpoint(before: CanvasScene): void {
-    past.push(clone(before)); if (past.length > 80) past.shift(); future.length = 0; updateSelection();
+    past.push(historySnapshot(before)); if (past.length > 80) past.shift(); future.length = 0; updateSelection();
   }
   function emit(): void {
     if (!scene || disposed) return;
@@ -223,6 +260,8 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
   function node(id: string): CanvasNode | undefined { return scene?.nodes.find(item => item.id === id); }
   function updateViewport(): void {
     if (!scene) return;
+    scene.viewport.x = Math.max(-MAX_COORDINATE, Math.min(MAX_COORDINATE, scene.viewport.x));
+    scene.viewport.y = Math.max(-MAX_COORDINATE, Math.min(MAX_COORDINATE, scene.viewport.y));
     const { x, y, zoom } = scene.viewport;
     world.style.transform = `translate(${x}px, ${y}px) scale(${zoom})`;
     stage.style.backgroundSize = `${24 * zoom}px ${24 * zoom}px`;
@@ -251,6 +290,7 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
     if (scene) boardSelect.value = scene.id;
   }
   function updateSelection(): void {
+    ink.syncEnabled();
     for (const [id, view] of nodeViews) view.element.classList.toggle('scv-selected', selected.has(id));
     for (const [id, view] of edgeViews) view.group.classList.toggle('scv-edge-selected', id === selectedEdge);
     group.disabled = !scene || readOnly(); remove.disabled = readOnly() || selected.size === 0 && !selectedEdge;
@@ -388,7 +428,7 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
         }
       } else renderMedia(view, item);
     }
-    empty.hidden = scene.nodes.length > 0;
+    ink.render(); updateEmpty();
     navigation.update(scene, visibility.nodes);
   }
   function beginNote(id: string): void {
@@ -580,19 +620,19 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
   function restore(next: CanvasScene): void {
     if (!scene) return;
     const revision = scene.revision; const updatedAt = scene.updatedAt;
-    scene = clone(next); scene.revision = revision; scene.updatedAt = updatedAt;
+    scene = historySnapshot(next); scene.revision = revision; scene.updatedAt = updatedAt;
     selected = new Set([...selected].filter(id => node(id))); selectedEdge = undefined;
     syncNodes(); syncEdges(); updateViewport(); updateSelection(); setBoards(boards); emit();
   }
   function undoAction(): void {
     if (!mutable() || !scene || !past.length) return;
     finishDocumentEditors(); finishNotes();
-    textSession = undefined; future.push(clone(scene)); restore(past.pop()!);
+    textSession = undefined; future.push(historySnapshot(scene)); restore(past.pop()!);
   }
   function redoAction(): void {
     if (!mutable() || !scene || !future.length) return;
     finishDocumentEditors(); finishNotes();
-    textSession = undefined; past.push(clone(scene)); restore(future.pop()!);
+    textSession = undefined; past.push(historySnapshot(scene)); restore(future.pop()!);
   }
   function selectNode(id: string, additive = false): void {
     selectedEdge = undefined;
@@ -849,15 +889,21 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
     zoomAt(scene.viewport.zoom * factor, { x: stage.clientWidth / 2, y: stage.clientHeight / 2 }); emit();
   }
   function fitAll(): void {
-    if (scene) fitNodes(canvasVisibility(scene).nodes);
+    if (scene) fitBox(canvasContentBounds(canvasVisibility(scene).nodes, inkStrokes(scene)));
   }
   function fitNodes(nodes: CanvasNode[]): void {
     if (!scene || !nodes.length) return;
     const representatives = canvasVisibility(scene).representative;
     nodes = [...new Map(nodes.map(node => { const visible = representatives.get(node.id) || node; return [visible.id, visible] as const; })).values()];
-    const minX = Math.min(...nodes.map(item => item.x)); const minY = Math.min(...nodes.map(item => item.y));
-    const maxX = Math.max(...nodes.map(item => item.x + item.width)); const maxY = Math.max(...nodes.map(item => item.y + item.height));
-    const zoom = Math.max(.15, Math.min(1.5, (stage.clientWidth - 100) / Math.max(1, maxX - minX), (stage.clientHeight - 100) / Math.max(1, maxY - minY)));
+    fitBox(bounds(nodes));
+  }
+  function fitBox(box: ReturnType<typeof bounds>): void {
+    if (!scene || !box) return;
+    const minX = box.x, minY = box.y, maxX = minX + box.width, maxY = minY + box.height;
+    // Keep the centered viewport serializable even for a dot at the world boundary.
+    const centerLimit = (MAX_COORDINATE - Math.max(stage.clientWidth, stage.clientHeight) / 2)
+      / Math.max(1, Math.abs((minX + maxX) / 2), Math.abs((minY + maxY) / 2));
+    const zoom = Math.max(.15, Math.min(1.5, centerLimit, (stage.clientWidth - 100) / Math.max(1, maxX - minX), (stage.clientHeight - 100) / Math.max(1, maxY - minY)));
     scene.viewport = { x: (stage.clientWidth - (maxX - minX) * zoom) / 2 - minX * zoom, y: (stage.clientHeight - (maxY - minY) * zoom) / 2 - minY * zoom, zoom };
     updateViewport(); emit();
   }
@@ -875,7 +921,7 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
   }
 
   stage.addEventListener('pointerdown', event => {
-    if (!scene || closeDialog || (event.button !== 0 && event.button !== 1)) return;
+    if (!scene || closeDialog || gesture || ink.drawing || (event.button !== 0 && event.button !== 1)) return;
     const target = event.target instanceof Element ? event.target : null;
     if (target?.closest('.scv-native-editor,.scv-node-tools,.scv-editor-close,.scv-pdf-holder button,a,video,audio,iframe,webview')) return;
     closeMenu?.();
@@ -1009,6 +1055,7 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
   }, { signal: lifetime.signal });
   stage.addEventListener('wheel', event => {
     if (!scene || closeDialog) return;
+    if (ink.drawing) { event.preventDefault(); return; }
     if (event.target instanceof Element && event.target.closest('.scv-native-editor')) return;
     if (options.inline && !event.ctrlKey && !space && !event.shiftKey) return;
     if (!event.ctrlKey && !space && (event.target instanceof Element && event.target.closest('.scv-node-preview,.scv-note-text,.scv-note-reading,.scv-node-labels,.scv-media-preview'))) return;
@@ -1018,6 +1065,9 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
     clearTimeout(wheelTimer); wheelTimer = setTimeout(emit, 180);
   }, { passive: false, signal: lifetime.signal });
   root.addEventListener('keydown', event => {
+    if (ink.active && !closeDialog && event.key === 'Escape' && !(event.target instanceof Element && event.target.closest('.scv-navigation'))) {
+      event.preventDefault(); event.stopPropagation(); ink.exit(); stage.focus({preventScroll:true}); return;
+    }
     if (event.target instanceof Element && event.target.closest('.scv-pdf-holder button') &&
         [' ', 'Enter', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown'].includes(event.key)) return;
     if (event.target instanceof Element && event.target.closest('.scv-native-editor')) {
@@ -1041,7 +1091,7 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
     else if (event.key === 'Escape') { closeMenu?.(); finishNotes(); finishDocumentEditors(); cancelGesture(); connectFrom = undefined; connectMode = false; boxMode = false; connect.setAttribute('aria-pressed', 'false'); marqueeMode.setAttribute('aria-pressed', 'false'); updateSelection(); }
   }, { capture: true, signal: lifetime.signal });
   window.addEventListener('keyup', event => { if (event.key === ' ') { space = false; stage.classList.remove('scv-space-pan'); } }, { signal: lifetime.signal });
-  window.addEventListener('blur', () => { space = false; stage.classList.remove('scv-space-pan'); cancelGesture(); }, { signal: lifetime.signal });
+  window.addEventListener('blur', () => { space = false; stage.classList.remove('scv-space-pan'); ink.cancel(); cancelGesture(); }, { signal: lifetime.signal });
   root.addEventListener('focusin', event => {
     if (!(event.target instanceof HTMLTextAreaElement)) return;
     const id = event.target.closest<HTMLElement>('.scv-node')?.dataset.scvNodeId;
@@ -1104,6 +1154,9 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
   }, { signal: lifetime.signal });
   stage.addEventListener('contextmenu', showContext, { signal: lifetime.signal });
 
+  for (const tool of [addDoc, addNote, addLink, addMedia, addExistingImages, group, templates, importChildren, importFile, boardNew, openCanvas, connect, marqueeMode]) {
+    tool.addEventListener('click', ink.exit, { signal: lifetime.signal });
+  }
   boardSelect.addEventListener('change', () => invoke(() => options.onChooseBoard(boardSelect.value)), { signal: lifetime.signal });
   followChildren.addEventListener('click', () => { if (options.onFollowChildren) invoke(options.onFollowChildren); }, { signal: lifetime.signal });
   stopFollowing.addEventListener('click', () => { if (options.onStopFollowing) invoke(options.onStopFollowing); }, { signal: lifetime.signal });
@@ -1144,7 +1197,13 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
   settings.addEventListener('click', settingsDialog, { signal: lifetime.signal });
   group.addEventListener('click', groupSelection, { signal: lifetime.signal });
   remove.addEventListener('click', removeSelection, { signal: lifetime.signal });
-  undo.addEventListener('click', undoAction, { signal: lifetime.signal }); redo.addEventListener('click', redoAction, { signal: lifetime.signal });
+  for (const [button, action] of [[undo, undoAction], [redo, redoAction]] as const) {
+    button.addEventListener('click', () => {
+      action();
+      // A disabled last-step button loses focus. Keep shortcuts in this board.
+      if (button.disabled) stage.focus({ preventScroll: true });
+    }, { signal: lifetime.signal });
+  }
   connect.addEventListener('click', () => {
     connectMode = !connectMode; connectFrom = undefined; connect.setAttribute('aria-pressed', String(connectMode));
     if (connectMode) { boxMode = false; marqueeMode.setAttribute('aria-pressed', 'false'); setStatus('依次点击两个节点连线，Esc 退出'); }
@@ -1167,6 +1226,8 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
       if (disposed) return;
       if (gesture) cancelGesture();
       const changedBoard = scene?.id !== next.id;
+      if (changedBoard) ink.exit();
+      ink.cancel();
       if (scene && !changedBoard && graphContent(scene) !== graphContent(next)) checkpoint(scene);
       if (changedBoard) {
         clearTimeout(wheelTimer);
@@ -1190,6 +1251,7 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
     setStatus,
     getCenter,
     focusNode,
+    fitAll,
     dispose() {
       if (disposed) return;
       clearTimeout(wheelTimer); closeMenu?.(); closeDialog?.(); finishDocumentEditors(); disposed = true; lifetime.abort(); gesture = undefined;

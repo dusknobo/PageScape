@@ -63,6 +63,27 @@
 .scv-stage.scv-panning, .scv-stage.scv-space-pan { cursor: grab; }
 .scv-stage.scv-panning { cursor: grabbing; user-select: none; }
 .scv-stage.scv-drop-target { box-shadow: inset 0 0 0 3px var(--scv-accent); }
+.scv-ink-toggle, .scv-ink-tools .scv-button { display: inline-flex; align-items: center; gap: 5px; }
+.scv-ink-icon { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+.scv-ink-layer { position: absolute; top: 0; left: 0; width: 1px; height: 1px; overflow: visible; pointer-events: none; z-index: 10; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+.scv-ink-layer path { fill: none; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
+.scv-ink-surface { position: absolute; inset: 0; z-index: 7; touch-action: none; cursor: crosshair; user-select: none; }
+.scv-ink-surface.scv-erasing { cursor: cell; }
+.scv-ink-cursor { position: absolute; transform: translate(-50%, -50%); width: 20px; height: 20px; border-radius: 50%; pointer-events: none; border: 1px solid #475569; background: #ffffff99; box-shadow: 0 0 0 1px white; }
+.scv-space-pan .scv-ink-surface { cursor: grab; }
+.scv-panning .scv-ink-surface { cursor: grabbing; }
+.scv-ink-tools { gap: 6px; }
+.scv-ink-palette { display: inline-flex; gap: 7px; align-items: center; padding: 0 10px; border-inline: 1px solid var(--scv-border); }
+.scv-ink-swatch { width: 20px; height: 20px; padding: 0; border-radius: 50%; border: 1px solid #8885; cursor: pointer; }
+.scv-ink-swatch[aria-pressed="true"], .scv-ink-swatch:focus-visible { outline: 2px solid var(--scv-accent); outline-offset: 2px; }
+.scv-ink-color { width: 24px; height: 24px; padding: 1px; border: 1px solid var(--scv-border); background: var(--scv-background); border-radius: 5px; cursor: pointer; }
+.scv-ink-color::-webkit-color-swatch-wrapper { padding: 1px; }
+.scv-ink-color::-webkit-color-swatch { border-radius: 3px; border: 0; }
+.scv-ink-tools input[type=range] { width: 100px; accent-color: var(--scv-accent); cursor: pointer; margin: 0 3px; }
+.scv-ink-size { display: inline-grid; grid-template-columns: 22px 34px; align-items: center; gap: 4px; color: var(--scv-muted); font-variant-numeric: tabular-nums; font-size: 12px; }
+.scv-ink-size i { justify-self: center; border-radius: 50%; box-shadow: 0 0 0 1px #8883; }
+.scv-ink-tools .scv-ink-done { color: var(--scv-accent); font-weight: 500; }
+@media (pointer: coarse) { .scv-ink-swatch { width: 24px; height: 24px; } .scv-ink-tools .scv-button { min-height: 32px; } }
 .scv-world { position: absolute; left: 0; top: 0; width: 100%; height: 100%; transform-origin: 0 0; pointer-events: none; }
 .scv-edges { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: visible; z-index: 2; pointer-events: none; }
 .scv-edge-path { fill: none; stroke: var(--scv-muted); stroke-width: 2; pointer-events: stroke; cursor: pointer; }

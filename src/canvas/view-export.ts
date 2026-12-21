@@ -1,6 +1,6 @@
 import type { CanvasScene } from './types';
-import { bounds } from './view-geometry';
-import { canvasVisibility } from './scene-features';
+import { inkPath, inkStrokes } from './ink';
+import { canvasContentBounds, canvasVisibility, translateStroke } from './scene-features';
 
 async function dataUrl(url: string, signal: AbortSignal): Promise<string> {
   const parsed = new URL(url, location.href);
@@ -16,7 +16,8 @@ async function dataUrl(url: string, signal: AbortSignal): Promise<string> {
 
 /** Rasterize the real, styled card DOM; an unreadable image fails visibly instead of disappearing. */
 export async function canvasPng(scene: CanvasScene, world: HTMLElement, signal: AbortSignal): Promise<Blob> {
-  const box = bounds(canvasVisibility(scene).nodes); if (!box) throw new Error('画布为空，没有可导出的节点');
+  const strokes = inkStrokes(scene);
+  const box = canvasContentBounds(canvasVisibility(scene).nodes, strokes); if (!box) throw new Error('画布为空，没有可导出的内容');
   await document.fonts.ready;
   // Never clone a guest or its partition. Export a static address for each link,
   // including off-screen cards, without navigating or interrupting the live page.
@@ -33,7 +34,7 @@ export async function canvasPng(scene: CanvasScene, world: HTMLElement, signal: 
       addresses.set(target, address);
     } else {
       for (const child of source.childNodes) {
-        if (child instanceof Element && child.matches('.scv-pdf-pager,.scv-pdf-preview ~ .scv-pdf-failure')) continue;
+        if (child instanceof Element && child.matches('.scv-ink-layer,.scv-ink-draft,.scv-pdf-pager,.scv-pdf-preview ~ .scv-pdf-failure')) continue;
         target.append(child instanceof Element ? copyTree(child) : child.cloneNode(true));
       }
     }
@@ -74,7 +75,9 @@ export async function canvasPng(scene: CanvasScene, world: HTMLElement, signal: 
     try { const replacement = document.createElement('img'); replacement.src = image.toDataURL(); replacement.style.cssText = video.style.cssText; video.replaceWith(replacement); }
     catch { throw new Error('视频不允许跨域读取，无法完整导出'); }
   }
-  clone.style.transform = 'none'; clone.style.left = `${32 - box.x}px`; clone.style.top = `${32 - box.y}px`;
+  // Keep one origin for cards and ink. Copied logical insets can override left/top on serialization.
+  const offsetX = 32 - box.x, offsetY = 32 - box.y;
+  clone.style.transform = `translate(${offsetX}px, ${offsetY}px)`;
   clone.style.width = `${box.width}px`; clone.style.height = `${box.height}px`;
   const width = Math.ceil(box.width + 64); const height = Math.ceil(box.height + 64);
   const scale = Math.min(2, 16384 / width, 16384 / height, Math.sqrt(32_000_000 / (width * height)));
@@ -91,6 +94,26 @@ export async function canvasPng(scene: CanvasScene, world: HTMLElement, signal: 
   const canvas = document.createElement('canvas'); canvas.width = Math.max(1, Math.round(width * scale)); canvas.height = Math.max(1, Math.round(height * scale));
   const context = canvas.getContext('2d'); if (!context) throw new Error('浏览器不支持图片导出');
   context.drawImage(image, 0, 0, canvas.width, canvas.height);
+  // Render the committed strokes on top, independent of any live pen or eraser preview.
+  if (strokes.length) {
+    context.scale(canvas.width / width, canvas.height / height);
+    context.lineCap = context.lineJoin = 'round';
+    for (const source of strokes) {
+      // Offset before converting to Path2D to keep subpixel precision far from the origin.
+      const stroke = translateStroke(source, offsetX, offsetY);
+      // Path2D can discard zero-length segments even when the SVG paints round caps.
+      if (stroke.points.length === 2) {
+        context.beginPath();
+        context.arc(stroke.points[0], stroke.points[1], stroke.width / 2, 0, 2 * Math.PI);
+        context.fillStyle = stroke.color;
+        context.fill();
+        continue;
+      }
+      context.strokeStyle = stroke.color;
+      context.lineWidth = stroke.width;
+      context.stroke(new Path2D(inkPath(stroke)));
+    }
+  }
   return new Promise((resolve, reject) => {
     try { canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('PNG 编码失败，未生成图片')), 'image/png'); }
     catch { reject(new Error('有图片不允许跨域读取，无法完整导出；未生成缺失内容的图片')); }

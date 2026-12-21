@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createScene, normalizeScene, validateCanvasFile, validateCanvasUrl } from '../src/canvas/model';
+import { canvasDocumentContent, parseCanvasDocument } from '../src/canvas/document-format';
+import { hitsInk, inkBounds, inkPath, inkStrokes, setInkStrokes, MAX_INK_POINTS, MAX_INK_STROKE_POINTS, MAX_INK_STROKES } from '../src/canvas/ink';
 import { exportJsonCanvas, importJsonCanvas, JSON_CANVAS_EXTENSION as EXT } from '../src/canvas/json-canvas';
 import type { CanvasScene } from '../src/canvas/types';
 import { safeCanvasUrl } from '../src/canvas/view-content';
@@ -277,4 +279,101 @@ test('invalid tag data fails explicitly and old scenes do not gain empty tag fie
   assert.deepEqual(normalizeScene(original), original);
   const imported = importJsonCanvas({nodes: [{...textNode(), [EXT]: {tags: []}}]}).scene.nodes[0];
   assert.equal(Object.hasOwn(imported, 'tags'), false);
+});
+
+test('handwriting survives native and JSON Canvas round trips alongside foreign extensions', () => {
+  const scene = richScene();
+  const extras = { customRoot: { keep: true }, [EXT]: { vendorFuture: ['preserve'] } };
+  scene.jsonCanvas = extras;
+  const strokes = [
+    { color: '#aAbBCc', width: 2.5, points: [-1.5, 0, 12, 1.75, 48, -30] },
+    { color: '#010203', width: 32, points: [8, 9] },
+  ];
+  setInkStrokes(scene, strokes);
+  const saved = parseCanvasDocument(canvasDocumentContent(scene)).scene;
+  assert.deepEqual(saved, scene);
+  const output = exportJsonCanvas(saved);
+  assert.deepEqual(output.pagescapeInk, { version: 1, strokes });
+  const { scene: imported, warnings } = importJsonCanvas(JSON.stringify(output));
+  assert.deepEqual(warnings, []);
+  assert.deepEqual(imported.nodes, scene.nodes);
+  assert.deepEqual(imported.edges, scene.edges);
+  assert.deepEqual(imported.jsonCanvas, scene.jsonCanvas);
+  inkStrokes(imported)[0].points[0] = 123;
+  assert.deepEqual(inkStrokes(saved), strokes);
+  setInkStrokes(imported, []);
+  assert.deepEqual(imported.jsonCanvas, extras);
+  assert.equal(Object.hasOwn(exportJsonCanvas(imported), 'pagescapeInk'), false);
+});
+
+test('an ink-only canvas imports without an empty-board warning and erasing restores the legacy shape', () => {
+  const scene = createScene('手写');
+  const legacy = structuredClone(scene);
+  assert.deepEqual(inkStrokes(scene), []);
+  assert.equal(inkBounds([]), undefined);
+  setInkStrokes(scene, [{ color: '#ABCDEF', width: 1, points: [10, 20] }]);
+  const { scene: imported, warnings } = importJsonCanvas(exportJsonCanvas(scene));
+  assert.deepEqual(warnings, []);
+  assert.deepEqual(inkStrokes(imported), inkStrokes(scene));
+  setInkStrokes(scene, []);
+  assert.deepEqual(scene, legacy);
+});
+
+test('invalid or newer ink is rejected intact on native load, import and edit', () => {
+  const scene = richScene();
+  const valid = { color: '#123456', width: 3, points: [0, 1] };
+  const invalid = [
+    null, { ...valid, color: '#abc' }, { ...valid, color: 'url(#paint)' }, { ...valid, extra: true },
+    ...[0, 33, '2', NaN, Infinity].map(width => ({ ...valid, width })),
+    ...[null, [], [1], [1, 2, 3], [0, '2'], [0, null], [NaN, 0], [0, Infinity], [0, -10_000_001], new Array(2)]
+      .map(points => ({ ...valid, points })),
+  ];
+  for (const pagescapeInk of [null, [], {}, { version: 2, strokes: [valid] }, { version: 1, strokes: {} },
+    ...invalid.map(stroke => ({ version: 1, strokes: [valid, stroke] }))]) {
+    scene.jsonCanvas = { pagescapeInk };
+    assert.throws(() => normalizeScene(scene), /手写/);
+    assert.throws(() => importJsonCanvas({ nodes: [], pagescapeInk }), /手写/);
+    assert.throws(() => setInkStrokes(scene, []), /手写/);
+    assert.equal(scene.jsonCanvas.pagescapeInk, pagescapeInk);
+  }
+  delete scene.jsonCanvas;
+  setInkStrokes(scene, [valid]);
+  assert.throws(() => setInkStrokes(scene, [{ ...valid, width: 0 }]), /手写/);
+  assert.deepEqual(inkStrokes(scene), [valid]);
+});
+
+test('ink limits count pairs and reject oversized strokes and boards without truncation', () => {
+  const scene = createScene('手写');
+  const dot = { color: '#000000', width: 1, points: [-10_000_000, 10_000_000] };
+  const full = { ...dot, points: Array(MAX_INK_STROKE_POINTS * 2).fill(0) };
+  setInkStrokes(scene, [dot, full]);
+  assert.deepEqual(inkStrokes(normalizeScene(scene)), [dot, full]);
+  const load = (strokes: typeof dot[]) => normalizeScene({ ...scene, jsonCanvas: { pagescapeInk: { version: 1, strokes } } });
+  assert.throws(() => load([{ ...full, points: [...full.points, 0, 1] }]), /单条手写/);
+  assert.throws(() => load(Array(MAX_INK_STROKES + 1).fill(dot)), /手写笔画超过/);
+  assert.throws(() => load(Array(Math.floor(MAX_INK_POINTS / MAX_INK_STROKE_POINTS) + 1).fill(full)), /手写点总数/);
+});
+
+test('ink geometry covers round caps, dots, taps and fast eraser sweeps crossing between samples', () => {
+  const dot = { color: '#123456', width: 6, points: [-8, 4] };
+  const line = { ...dot, width: 2, points: [0, 0, 100, 0] };
+  assert.deepEqual(inkBounds([dot]), { x: -11, y: 1, width: 6, height: 6 });
+  assert.deepEqual(inkBounds([line, dot]), { x: -11, y: -1, width: 112, height: 8 });
+  assert.equal(inkPath(dot), 'M -8 4 L -8 4');
+  assert.equal(inkPath(line), 'M 0 0 L 100 0');
+  assert.ok(hitsInk(dot, { x: -30, y: 8 }, { x: 30, y: 8 }, 1));
+  assert.ok(!hitsInk(dot, { x: -8, y: 8.1 }, { x: -8, y: 8.1 }, 1));
+  assert.ok(hitsInk(line, { x: 45, y: -30 }, { x: 55, y: 30 }, 0));
+  assert.ok(hitsInk(line, { x: 50, y: 3 }, { x: 50, y: 3 }, 2));
+  assert.ok(!hitsInk(line, { x: 10, y: 3.1 }, { x: 80, y: 3.1 }, 2));
+  assert.ok(hitsInk(line, { x: 102, y: 0 }, { x: 102, y: 50 }, 1));
+  assert.ok(!hitsInk(line, { x: 102, y: 2 }, { x: 110, y: 10 }, 1));
+});
+
+test('the eraser follows smoothed curves even when the raw corner is far from the painted path', () => {
+  const curve = { color: '#000000', width: 1, points: [0, 0, 100, 0, 100, 100] };
+  assert.match(inkPath(curve), /Q 100 0 100 50/);
+  const painted = { x: 87.5, y: 12.5 }, corner = { x: 100, y: 0 };
+  assert.ok(hitsInk(curve, painted, painted, 1));
+  assert.ok(!hitsInk(curve, corner, corner, 1));
 });

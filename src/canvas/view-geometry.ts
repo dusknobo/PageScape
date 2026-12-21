@@ -1,7 +1,7 @@
 import type { CanvasNode, CanvasScene, NodeSide, Point } from './types';
 
 export type Arrangement = 'left' | 'center' | 'right' | 'top' | 'middle' | 'bottom' | 'distribute-x' | 'distribute-y' | 'row' | 'column' | 'grid';
-export function bounds(nodes: CanvasNode[]): { x: number; y: number; width: number; height: number } | undefined {
+export function bounds(nodes: Pick<CanvasNode, 'x' | 'y' | 'width' | 'height'>[]): { x: number; y: number; width: number; height: number } | undefined {
   if (!nodes.length) return;
   const x = Math.min(...nodes.map(node => node.x)); const y = Math.min(...nodes.map(node => node.y));
   return { x, y, width: Math.max(...nodes.map(node => node.x + node.width)) - x, height: Math.max(...nodes.map(node => node.y + node.height)) - y };

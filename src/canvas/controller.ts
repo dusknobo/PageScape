@@ -367,6 +367,7 @@ export class CanvasController implements CanvasSession {
           const merged = appendTemplate(this.scene!, template);
           this.change(merged.scene); this.view.setScene(this.scene!);
           if (merged.ids[0]) this.view.focusNode(merged.ids[0]);
+          else this.view.fitAll?.();
           this.loadVisible(); return true;
         } catch (error) { this.view.setStatus(`添加模板失败：${explain(error)}`, 'error'); return false; }
       },

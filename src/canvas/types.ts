@@ -39,7 +39,7 @@ export interface CanvasScene {
   followParentId?: string;
   followExcluded?: string[];
 }
-export interface CanvasTemplate { id: string; name: string; updatedAt: number; nodes: CanvasNode[]; edges: CanvasEdge[]; builtin?: boolean }
+export interface CanvasTemplate { id: string; name: string; updatedAt: number; nodes: CanvasNode[]; edges: CanvasEdge[]; jsonCanvas?: Record<string, unknown>; builtin?: boolean }
 export interface CanvasTemplates {
   list(): Promise<CanvasTemplate[]>;
   save(name: string, scene: CanvasScene): Promise<CanvasTemplate>;
@@ -89,6 +89,7 @@ export interface CanvasView {
   setStatus: (message: string, tone?: 'normal' | 'error' | 'conflict') => void;
   getCenter: () => Point;
   focusNode: (id: string) => void;
+  fitAll?: () => void;
   dispose: () => void;
 }
 export interface CanvasStorageIO {

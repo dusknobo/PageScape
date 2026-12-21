@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createScene, normalizeScene } from '../src/canvas/model';
-import { appendTemplate, canvasVisibility, layoutTree, reconcileChildren } from '../src/canvas/scene-features';
-import { BUILTIN_TEMPLATES } from '../src/canvas/templates';
+import { inkStrokes, setInkStrokes } from '../src/canvas/ink';
+import { appendTemplate, canvasContentBounds, canvasVisibility, layoutTree, reconcileChildren } from '../src/canvas/scene-features';
+import { BUILTIN_TEMPLATES, CanvasTemplateLibrary } from '../src/canvas/templates';
 import { importJsonCanvas, exportJsonCanvas } from '../src/canvas/json-canvas';
 import { canvasReferenceMarkdown, parseCanvasReference } from '../src/canvas/embed';
 import type { CanvasNode, CanvasScene } from '../src/canvas/types';
@@ -105,6 +106,60 @@ test('all built-in templates are valid scenes and can be applied repeatedly', ()
   for (const template of BUILTIN_TEMPLATES) { original = appendTemplate(original, template).scene; original = appendTemplate(original, template).scene; }
   assert.equal(new Set(original.nodes.map(node => node.id)).size, original.nodes.length);
   assert.equal(new Set(original.edges.map(edge => edge.id)).size, original.edges.length);
+});
+
+test('canvas bounds include stroke thickness, dots, negative coordinates and cards', () => {
+  const dot = { color: '#1144aa', width: 8, points: [-50, 90] };
+  assert.equal(canvasContentBounds([], []), undefined);
+  assert.deepEqual(canvasContentBounds([], [dot]), { x: -54, y: 86, width: 8, height: 8 });
+  const line = { color: '#bb4477', width: 4, points: [200, -60, 300, 200] };
+  assert.deepEqual(canvasContentBounds(scene().nodes, [line, dot]), { x: -54, y: -62, width: 604, height: 264 });
+});
+
+test('templates move ink and cards together beyond existing strokes and keep destination extensions', () => {
+  const original = scene();
+  original.jsonCanvas = { extension: 'keep' };
+  const existing = { color: '#740017', width: 10, points: [900, -100] };
+  setInkStrokes(original, [existing]);
+  const template = { ...createScene('Sketch'), name: 'Sketch', nodes: [note('card', 0, 0)], jsonCanvas: { extension: 'skip' } };
+  const line = { color: '#4444ee', width: 4, points: [-20, -10, 10, 20] };
+  setInkStrokes(template, [line]);
+  const before = structuredClone({ original, template });
+  const result = appendTemplate(original, template).scene;
+  const card = result.nodes.at(-1)!;
+  assert.deepEqual([card.x, card.y], [1007, -93]);
+  assert.deepEqual(inkStrokes(result), [existing, { ...line, points: [987, -103, 1017, -73] }]);
+  assert.equal(result.jsonCanvas?.extension, 'keep');
+  assert.deepEqual({ original, template }, before);
+});
+
+test('an ink-only template survives saving, listing and repeated insertion', async t => {
+  const source = { ...createScene('Source'), id: parent };
+  setInkStrokes(source, [{ color: '#204080', width: 6, points: [-10, -5] }]);
+  const replies: Record<string, unknown> = {
+    '/api/block/getBlockInfo': { rootID: parent, box: second, path: '/' + parent + '.sy' },
+    '/api/attr/setBlockAttrs': null,
+    '/api/attr/getBlockAttrs': { 'custom-scc-template': '1' },
+    '/api/notebook/lsNotebooks': { notebooks: [{ id: second }] },
+    '/api/query/sql': [{ id: child }],
+  };
+  t.mock.method(globalThis, 'fetch', async (route: string) => {
+    assert.ok(Object.hasOwn(replies, route));
+    return Response.json({ code: 0, data: replies[route] });
+  });
+  let templateScene: CanvasScene;
+  const library = new CanvasTemplateLibrary({
+    async copy(snapshot) { templateScene = { ...snapshot, id: child, title: '模板：Sketch' }; return templateScene; },
+    async load() { return structuredClone(templateScene); },
+  });
+  const saved = await library.save('Sketch', source);
+  const template = (await library.list()).find(item => item.id === child)!;
+  assert.deepEqual(inkStrokes(saved), inkStrokes(source));
+  assert.deepEqual(template, saved);
+  const first = appendTemplate(createScene('Empty'), template);
+  const secondCopy = appendTemplate(first.scene, template);
+  assert.deepEqual(first.ids, []);
+  assert.deepEqual(inkStrokes(secondCopy.scene).map(stroke => stroke.points), [[3, 3], [89, 3]]);
 });
 
 test('canvas references bind only a valid source document and cannot inject another block or path', () => {

@@ -1,4 +1,5 @@
 import { createScene, normalizeScene, validateCanvasFile, validateUnresolvedCanvasFile, validateCanvasBackground } from './model';
+import { inkStrokes } from './ink';
 import type { CanvasEdge, CanvasNode, CanvasScene, NodeColor } from './types';
 
 export const JSON_CANVAS_EXTENSION = 'x-siyuan-child-cards';
@@ -172,7 +173,7 @@ export function importJsonCanvas(value: string | unknown, options: JsonCanvasImp
   const normalized = normalizeScene(scene);
   const ids = new Set(normalized.nodes.map(item => item.id));
   if (normalized.edges.some(edge => !ids.has(edge.from) || !ids.has(edge.to))) warnings.add('部分连线端点不存在，引用已保留，补回对应节点后可恢复显示。');
-  if (!normalized.nodes.length) warnings.add('这是一个空画布，未导入任何节点。');
+  if (!normalized.nodes.length && !inkStrokes(normalized).length) warnings.add('这是一个空画布，未导入任何节点。');
   return { scene: normalized, warnings: [...warnings] };
 }
 

@@ -1,21 +1,35 @@
 import type { CanvasNode, CanvasScene } from './types';
+import { inkPath, inkStrokes, type InkStroke } from './ink';
+import { canvasContentBounds } from './scene-features';
 
 const NS = 'http://www.w3.org/2000/svg';
 const colors: Record<string, string> = { neutral: '#9298a3', red: '#db5a64', orange: '#dc9851', yellow: '#c1aa42', green: '#5da778', cyan: '#47a9af', blue: '#568ec9', purple: '#a17bc4' };
 const color = (value: string) => /^#[0-9a-f]{6}$/i.test(value) ? value : colors[value] || colors.neutral;
 
+/** The minimap uses a fixed screen width so a pen line stays visible at a distance. */
+export function createInkPreviewPath(doc: Document, stroke: InkStroke, fixedWidth?: number): SVGPathElement {
+  const path = doc.createElementNS(NS, 'path');
+  path.setAttribute('d', inkPath(stroke));
+  path.setAttribute('stroke', color(stroke.color));
+  path.setAttribute('stroke-width', String(fixedWidth ?? stroke.width));
+  if (fixedWidth !== undefined) path.setAttribute('vector-effect', 'non-scaling-stroke');
+  path.setAttribute('fill', 'none');
+  path.setAttribute('stroke-linejoin', 'round');
+  path.setAttribute('stroke-linecap', 'round');
+  return path;
+}
+
 /** Safe, non-interactive overview for a canvas embedded in its owner document. */
 export function createCanvasThumbnail(doc: Document, scene: CanvasScene): SVGSVGElement | undefined {
-  if (!scene.nodes.length) return undefined;
+  const strokes = inkStrokes(scene);
+  const box = canvasContentBounds(scene.nodes, strokes);
+  if (!box) return undefined;
   const make = <T extends keyof SVGElementTagNameMap>(tag: T, attrs: Record<string, string>) => {
     const element = doc.createElementNS(NS, tag);
     for (const [key, value] of Object.entries(attrs)) element.setAttribute(key, value);
     return element;
   };
-  const minX = Math.min(...scene.nodes.map(n => n.x));
-  const minY = Math.min(...scene.nodes.map(n => n.y));
-  const width = Math.max(...scene.nodes.map(n => n.x + n.width)) - minX;
-  const height = Math.max(...scene.nodes.map(n => n.y + n.height)) - minY;
+  const { x: minX, y: minY, width, height } = box;
   const padding = Math.max(24, Math.max(width, height) * .035);
   const image = make('svg', { viewBox: `${minX - padding} ${minY - padding} ${width + padding * 2} ${height + padding * 2}`, role: 'img', 'aria-label': 'Canvas 布局缩略图', preserveAspectRatio: 'xMidYMid meet' });
   image.classList.add('scv-doc-card-preview');
@@ -35,5 +49,6 @@ export function createCanvasThumbnail(doc: Document, scene: CanvasScene): SVGSVG
     image.append(make('line', { x1: String(from.x + from.width / 2), y1: String(from.y + from.height / 2), x2: String(to.x + to.width / 2), y2: String(to.y + to.height / 2), stroke: color(edge.color), 'stroke-width': '2', 'vector-effect': 'non-scaling-stroke' }));
   }
   for (const node of scene.nodes.filter(n => n.kind !== 'group')) image.append(render(node));
+  for (const stroke of strokes) image.append(createInkPreviewPath(doc, stroke));
   return image;
 }

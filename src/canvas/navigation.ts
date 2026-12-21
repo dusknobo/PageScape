@@ -1,4 +1,7 @@
 import type { CanvasNode, CanvasScene, Point } from './types';
+import { inkBounds, inkStrokes, type InkStroke } from './ink';
+import { createInkPreviewPath } from './thumbnail';
+import { bounds } from './view-geometry';
 
 const NS = 'http://www.w3.org/2000/svg';
 const nodeLabel = (node: CanvasNode) => node.kind === 'text' ? node.text : node.kind === 'file' ? node.name || node.file : node.kind === 'link' ? node.title || node.url : node.title;
@@ -17,11 +20,14 @@ export function createCanvasNavigation(root: HTMLElement, stage: HTMLElement, op
   map.setAttribute('role', 'img'); map.setAttribute('aria-label', '画布小地图，点击或拖动定位');
   map.setAttribute('preserveAspectRatio', 'xMidYMid meet');
   const layer = doc.createElementNS(NS, 'g'); const viewport = doc.createElementNS(NS, 'rect'); viewport.classList.add('scv-minimap-viewport');
-  map.append(layer, viewport); stage.append(map);
+  const ink = doc.createElementNS(NS, 'g'); ink.classList.add('scv-minimap-ink');
+  map.append(layer, ink, viewport); stage.append(map);
   searchBox.append(input, results); controls.append(searchBox, groups, toggle);
   let scene: CanvasScene | undefined; let visible: CanvasNode[] = []; let frame = 0; let groupSignature = '';
   let matches: CanvasNode[] = []; let selected = 0; let pointer: number | undefined;
   const rectangles = new Map<string, SVGRectElement>();
+  let renderedInk: InkStroke[] = [];
+  let inkBox: ReturnType<typeof inkBounds>;
   const renderResults = () => {
     const query = input.value.trim().toLocaleLowerCase(); results.replaceChildren();
     if (!scene || !query) { results.hidden = true; matches = []; return; }
@@ -69,9 +75,18 @@ export function createCanvasNavigation(root: HTMLElement, stage: HTMLElement, op
     frame = 0; if (!scene || lifetime.signal.aborted) return;
     const x = -scene.viewport.x / scene.viewport.zoom, y = -scene.viewport.y / scene.viewport.zoom;
     const width = stage.clientWidth / scene.viewport.zoom, height = stage.clientHeight / scene.viewport.zoom;
-    const minX = Math.min(x, ...visible.map(node => node.x)) - 60, minY = Math.min(y, ...visible.map(node => node.y)) - 60;
-    const maxX = Math.max(x + width, ...visible.map(node => node.x + node.width)) + 60, maxY = Math.max(y + height, ...visible.map(node => node.y + node.height)) + 60;
-    map.setAttribute('viewBox', `${minX} ${minY} ${Math.max(1, maxX - minX)} ${Math.max(1, maxY - minY)}`);
+    // Committed strokes are immutable. Reuse their paths on pan, zoom and pen append.
+    const strokes = inkStrokes(scene);
+    if (renderedInk !== strokes && (strokes.length || renderedInk.length)) {
+      if (!renderedInk.every((stroke, index) => stroke === strokes[index])) ink.replaceChildren();
+      ink.append(...strokes.slice(ink.childElementCount).map(stroke => createInkPreviewPath(doc, stroke, 1.25)));
+      inkBox = inkBounds(strokes);
+      renderedInk = strokes;
+    }
+    const items = [{ x, y, width, height }, ...visible];
+    if (inkBox) items.push(inkBox);
+    const box = bounds(items)!;
+    map.setAttribute('viewBox', `${box.x - 60} ${box.y - 60} ${box.width + 120} ${box.height + 120}`);
     const ids = new Set(visible.map(node => node.id));
     for (const [id, rectangle] of rectangles) if (!ids.has(id)) { rectangle.remove(); rectangles.delete(id); }
     for (const node of visible) {
