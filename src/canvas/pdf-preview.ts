@@ -1,10 +1,11 @@
 import { rangeCache, renderPage, withPreviewSlot, type PdfPageView } from './pdf-page';
 import { PDF_ZOOMS as ZOOMS } from './pdf-progress';
-import type { PdfProgress } from './types';
+import { pdfAnnotationView, type PdfAnnotationAccess } from './pdf-annotation-view';
+import type { PdfAnnotation, PdfProgress } from './types';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const OPEN_PATH = 'M8 4H4v12h12v-4M11 3h6v6M17 3 9 11';
-type ReadingPosition = { initial?: PdfProgress; changed: (progress: PdfProgress) => void };
+type ReadingPosition = { initial?: PdfProgress; changed: (progress: PdfProgress) => void; annotations?: PdfAnnotationAccess };
 
 function icon(doc: Document, path: string) {
   const svg = doc.createElementNS(SVG_NS, 'svg');
@@ -14,11 +15,16 @@ function icon(doc: Document, path: string) {
   return svg;
 }
 
-/** A drag which happens to start or end on the open icon must not launch a tab. */
 export function pdfOpenControl(button: HTMLElement, signal: AbortSignal, open?: () => void) {
   button.className = 'scv-pdf-open';
   button.setAttribute('aria-label', '打开附件'); button.title = '在新页签打开 PDF';
   button.append(icon(button.ownerDocument, OPEN_PATH));
+  bindPdfClick(button, signal, open);
+  return button;
+}
+
+/** A drag across the page controls must not launch a tab or a dialog. */
+function bindPdfClick(button: HTMLElement, signal: AbortSignal, action?: () => void) {
   let press: { id: number; x: number; y: number; moved: boolean } | undefined;
   button.addEventListener('pointerdown', event => {
     press = { id: event.pointerId, x: event.clientX, y: event.clientY, moved: false };
@@ -35,9 +41,8 @@ export function pdfOpenControl(button: HTMLElement, signal: AbortSignal, open?: 
     const intentional = event.detail === 0 || (event.detail === 1 && press && !press.moved);
     press = undefined;
     if (!intentional) { event.preventDefault(); return; }
-    open?.();
+    action?.();
   }, {signal});
-  return button;
 }
 
 function disposePage(page?: PdfPageView) {
@@ -80,6 +85,11 @@ export function mountPdfCardPreview(target: HTMLElement, url: string, signal: Ab
   pager.append(previous, count, next); controls.append(pager, less, fit, more);
   const opener = doc.createElement('button'); opener.type = 'button';
   if (open) pdfOpenControl(opener, signal, open);
+  const annotate = doc.createElement('button'); annotate.type = 'button'; annotate.className = 'scv-pdf-annotate';
+  annotate.setAttribute('aria-label', 'PDF 批注');
+  annotate.append(icon(doc, 'M3 4h14v10H9l-4 3v-3H3zM6 7.5h8M6 10.5h5'));
+  const annotations = position?.annotations && pdfAnnotationView(sheet, annotate, signal, position.annotations, () => current, locate);
+  if (annotations) bindPdfClick(annotate, signal, annotations.show);
   const failure = doc.createElement('div'); failure.className = 'scv-pdf-failure';
   const message = doc.createElement('p'); message.className = 'scv-preview-message'; message.setAttribute('role', 'status');
   const retry = doc.createElement('button'); retry.type = 'button'; retry.className = 'scv-button'; retry.textContent = '重试';
@@ -142,6 +152,24 @@ export function mountPdfCardPreview(target: HTMLElement, url: string, signal: Ab
     }, 160);
   }
   const resize = new ResizeObserver(layout);
+  async function locate(item: PdfAnnotation) {
+    if (signal.aborted || item.page > total) return;
+    turn(item.page);
+    await loading;
+    if (signal.aborted || item.page !== current || wanted !== current) return;
+    reader.focus({preventScroll:true});
+    const mark = item.rects[0];
+    if (!mark) { reader.scrollLeft = reader.scrollTop = 0; return; }
+    const box = sheet.getBoundingClientRect(), area = reader.getBoundingClientRect();
+    if (area.width && area.height) {
+      reader.scrollLeft += (box.left + box.width * (mark.x + mark.width / 2) - area.left - area.width / 2) * reader.offsetWidth / area.width;
+      reader.scrollTop += (box.top + box.height * (mark.y + mark.height / 2) - area.top - area.height / 2) * reader.offsetHeight / area.height;
+    }
+    const first = sheet.querySelector<HTMLElement>('[data-annotation-id="' + CSS.escape(item.id) + '"]');
+    if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      first?.animate([{outline:'2px solid #2669d9'}, {outline:'2px solid transparent'}], 1200);
+    }
+  }
   function changeZoom(index: number, client?: {x:number; y:number}) {
     if (!shown || signal.aborted || index < 0 || index >= ZOOMS.length || index === zoom) return;
     const box = reader.getBoundingClientRect(), old = sheet.getBoundingClientRect();
@@ -175,8 +203,10 @@ export function mountPdfCardPreview(target: HTMLElement, url: string, signal: Ab
       if (page !== previousPage) disposePage(previousPage);
       previousPage = shown; shown = page; current = wanted = page.pageNumber; total = page.pages;
       sheet.replaceChildren(page.canvas, page.textLayer);
+      annotations?.refresh();
       if (!reader.parentNode) {
         target.replaceChildren(reader, controls);
+        if (annotations) target.append(annotate);
         if (open) target.append(opener);
         resize.observe(reader);
       }
@@ -255,6 +285,7 @@ export function mountPdfCardPreview(target: HTMLElement, url: string, signal: Ab
   else { observer = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting)) start(); }, {rootMargin:'120px'}); observer.observe(target); }
   return {
     page: () => current || position?.initial?.page || 1,
+    refreshAnnotations: annotations?.refresh,
     async prepareExport(): Promise<void> {
       if (!current && !loading) start();
       await loading;

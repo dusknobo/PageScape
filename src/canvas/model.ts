@@ -1,6 +1,7 @@
 import type { CanvasEdge, CanvasNode, CanvasScene, CanvasSettings, NodeColor, NodeEnd, NodeSide } from './types';
 import { normalizeCardTags } from './card-tags';
 import { validateInkExtensions } from './ink';
+import { normalizePdfAnnotations } from './pdf-annotations';
 import { isLocalPdf, normalizePdfProgress } from './pdf-progress';
 
 const SAFE_ID = /^[a-z0-9][a-z0-9_-]{0,127}$/;
@@ -163,6 +164,9 @@ export function normalizeScene(value: unknown): CanvasScene {
   if (scene.nodes.length > MAX_NODES) throw new Error(`画布超过 ${MAX_NODES} 张卡片，未截断原数据`);
   if (scene.edges.length > MAX_EDGES) throw new Error(`画布超过 ${MAX_EDGES} 条连线，未截断原数据`);
   let totalText = title.length;
+  const checkTextLimit = () => {
+    if (totalText > MAX_TOTAL_TEXT) throw new Error(`画布文字总量超过 ${MAX_TOTAL_TEXT} 字符，未截断原数据`);
+  };
   const nodeIds = new Set<string>();
   const nodes = scene.nodes.map((value: unknown): CanvasNode => {
     const node = object(value, '卡片');
@@ -220,7 +224,14 @@ export function normalizeScene(value: unknown): CanvasScene {
       const file = node.unresolved ? validateUnresolvedCanvasFile(node.file) : validateCanvasFile(node.file);
       const name = node.name === undefined ? undefined : text(node.name, '文件名称', MAX_TITLE);
       if (node.mediaType !== undefined && !['image', 'pdf', 'audio', 'video', 'file'].includes(String(node.mediaType))) throw new Error('文件媒体类型无效');
-      const pdfProgress = isLocalPdf(file, node.mediaType, node.unresolved) ? normalizePdfProgress(node.pdfProgress) : undefined;
+      const localPdf = isLocalPdf(file, node.mediaType, node.unresolved);
+      const pdfProgress = localPdf ? normalizePdfProgress(node.pdfProgress) : undefined;
+      const pdfAnnotations = normalizePdfAnnotations(node.pdfAnnotations);
+      if (pdfAnnotations) {
+        if (!localPdf) throw new Error('PDF 批注仅支持思源本地 PDF 附件，未丢弃批注');
+        totalText += JSON.stringify(pdfAnnotations).length;
+        checkTextLimit();
+      }
       totalText += file.length + (name?.length || 0) + (typeof node.subpath === 'string' ? node.subpath.length : 0);
       return {...base, kind: 'file', file, ...cardTitlePresentation(),
         ...(node.subpath === undefined ? {} : {subpath: subpath(node.subpath)}),
@@ -228,6 +239,7 @@ export function normalizeScene(value: unknown): CanvasScene {
         ...(node.mediaType === undefined ? {} : {mediaType: node.mediaType as 'image' | 'pdf' | 'audio' | 'video' | 'file'}),
         ...(node.unresolved === undefined ? {} : {unresolved: node.unresolved}),
         ...(pdfProgress ? {pdfProgress} : {}),
+        ...(pdfAnnotations ? {pdfAnnotations} : {}),
       };
     }
     if (node.kind === 'link') {
@@ -271,7 +283,7 @@ export function normalizeScene(value: unknown): CanvasScene {
   if (scene.followParentId !== undefined && (typeof scene.followParentId !== 'string' || !DOC_ID.test(scene.followParentId))) throw new Error('自动跟随父文档 ID 无效');
   if (scene.followExcluded !== undefined && (!Array.isArray(scene.followExcluded) || scene.followExcluded.length > MAX_NODES || scene.followExcluded.some(item => typeof item !== 'string' || !DOC_ID.test(item)))) throw new Error('子页跟随排除列表无效');
   if (extra) totalText += JSON.stringify(extra).length;
-  if (totalText > MAX_TOTAL_TEXT) throw new Error(`画布文字总量超过 ${MAX_TOTAL_TEXT} 字符，未截断原数据`);
+  checkTextLimit();
   // Orphan endpoints and group references remain persisted. The view can skip
   // unavailable relations without destroying data that another edit may restore.
   return {version: 1, id, title, revision, updatedAt, viewport, nodes, edges,

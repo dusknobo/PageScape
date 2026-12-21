@@ -35,6 +35,7 @@ const scene = {
 let kramdown = ';;;PageScape/canvas-document\n' + JSON.stringify({ format: 'siyuan-child-cards-canvas', version: 1, scene }) + '\n;;;';
 const content = () => kramdown.split('\n')[1];
 const progress = () => JSON.parse(content()).scene.nodes.map(node => node.pdfProgress);
+const annotations = () => JSON.parse(content()).scene.nodes.map(node => node.pdfAnnotations);
 const errors = [];
 let writes = 0, afterRead;
 async function serve(route) {
@@ -111,6 +112,8 @@ async function serve(route) {
       }
     }, { inline, rootID, content: content() });
     const card = id => page.locator(`[data-scv-node-id="${id}"]`);
+    const dialog = page.getByRole('dialog');
+    const list = page.locator('.scv-pdf-annotation-list');
     return {
       async check(id, { page: number, scale }) {
         const reader = card(id).locator('.scv-pdf-preview');
@@ -122,6 +125,22 @@ async function serve(route) {
         await card(id).locator('.scv-pdf-preview').hover();
         await card(id).locator('.scv-pdf-' + action).click();
         if (number) await card(id).locator(`canvas[data-page="${number}"]`).waitFor();
+      },
+      async addPageNote(id, note) {
+        await this.press(id, 'annotate');
+        await dialog.locator('textarea').fill(note);
+        await dialog.getByRole('button', { name: '保存批注', exact: true }).click();
+        await this.saved();
+        if (await list.isVisible()) await page.keyboard.press('Escape');
+        await dialog.waitFor({ state: 'hidden' });
+      },
+      async locatePageNote(id, note) {
+        await this.press(id, 'annotate');
+        await list.waitFor();
+        assert.ok((await list.textContent()).includes(note), 'Restore the note as plain text');
+        const edit = list.getByRole('button', { name: '编辑', exact: true });
+        assert.equal(await edit.isVisible() && await edit.isEnabled(), !readonly, 'Respect the current workspace permissions');
+        await list.getByRole('button', { name: '定位', exact: true }).click();
       },
       async saved() {
         await page.waitForFunction(() => document.querySelector('.scv-status')?.textContent === '已保存' && !sessionStorage.length);
@@ -183,7 +202,45 @@ async function serve(route) {
     await locked.close();
     assert.equal(writes, savedWrites, 'Read-only readers must not save');
     assert.deepEqual(progress(), [third, start]);
+
+    // The fixture has no text layer content. A page note must still be possible
+    // and travel with its own card, even when a second card uses the same PDF.
+    const note = '本页批注 <em>只属于第一张卡片</em>';
+    const inline = await open({ inline: true });
+    await inline.check('a', third);
+    await inline.addPageNote('a', note);
+    const [marks, other] = annotations();
+    assert.equal(marks.length, 1);
+    assert.equal(marks[0].note, note);
+    assert.equal(marks[0].page, 3);
+    assert.equal(marks[0].quote, '');
+    assert.deepEqual(marks[0].rects, []);
+    assert.equal(other, undefined);
+    await inline.press('a', 'prev', 2);
+    await inline.saved();
+    await inline.close();
+    const previous = { page: 2, scale: third.scale };
+    assert.deepEqual(progress(), [previous, start]);
+    assert.deepEqual(annotations(), [marks, undefined]);
+
+    const beforeLocate = writes;
+    const viewer = await open({ readonly: true });
+    await viewer.check('a', previous);
+    await viewer.locatePageNote('a', note);
+    await viewer.check('a', third);
+    await viewer.close();
+    assert.equal(writes, beforeLocate, 'Locating an annotation in read-only mode must not update the document');
+    assert.deepEqual(progress(), [previous, start]);
+
+    const editor = await open();
+    await editor.check('a', previous);
+    await editor.locatePageNote('a', note);
+    await editor.check('a', third);
+    await editor.saved();
+    await editor.close();
+    assert.deepEqual(progress(), [third, start]);
+    assert.deepEqual(annotations(), [marks, undefined], 'Jumping to a note changes only reading progress');
     assert.deepEqual(errors, []);
-    console.log('PDF document storage passed: concurrent migration, legacy import, per-card autosave, open tab refresh, fresh client, close flush, stale cache, read-only browsing');
+    console.log('PDF document storage passed: concurrent migration, legacy import, per-card autosave, open tab refresh, fresh client, close flush, stale cache, read-only browsing, inline page notes, cross-client annotation navigation');
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

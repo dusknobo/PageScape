@@ -115,6 +115,11 @@
 .scv-note-text { flex: 1 1 auto; width: 100%; min-width: 0; min-height: 0; resize: none; padding: 12px 14px; border: 0; border-radius: 0 0 8px 8px; outline: none; background: transparent; color: var(--scv-foreground); font: inherit; font-size: 14px; line-height: 1.65; }
 .scv-node-port { position: absolute; z-index: 6; right: -7px; top: calc(50% - 7px); width: 14px; height: 14px; padding: 0; border: 2px solid var(--scv-background); border-radius: 50%; background: var(--scv-accent); cursor: crosshair; opacity: 0; }
 .scv-node:hover > .scv-node-port, .scv-node.scv-selected > .scv-node-port, .scv-node-port:focus-visible { opacity: 1; }
+.scv-stage.scv-linking { cursor: crosshair; user-select: none; }
+.scv-linking .scv-node.scv-connection-target { outline: 3px solid var(--scv-accent); outline-offset: 3px; }
+.scv-linking :is(.scv-connection-target, .scv-connection-source) > .scv-node-port { opacity: 1; }
+.scv-linking .scv-node-port.scv-port-target { transform: scale(1.45); }
+.scv-linking .scv-media-preview :is(iframe, webview) { pointer-events: none; }
 .scv-node-resize { position: absolute; right: 1px; bottom: 1px; width: 15px; height: 15px; cursor: nwse-resize; background: linear-gradient(135deg, transparent 53%, var(--scv-muted) 54%, var(--scv-muted) 60%, transparent 61%, transparent 70%, var(--scv-muted) 71%, var(--scv-muted) 77%, transparent 78%); opacity: .45; }
 .scv-node-group { z-index: 0; background: color-mix(in srgb, var(--scv-node-accent) 5%, transparent); border: 2px dashed var(--scv-node-accent); box-shadow: none; pointer-events: none; }
 .scv-node-group > .scv-node-header { align-self: flex-start; max-width: 100%; padding: 7px 12px; border: 0; border-radius: 5px; background: transparent; pointer-events: auto; }
@@ -242,29 +247,51 @@
 }
 .scv-pdf-text-content span::selection { color: transparent; background-color: rgba(55, 126, 244, .35); }
 .scv-pdf-text-content br::selection { background-color: transparent; }
-.scv-pdf-controls, .scv-pdf-open { position: absolute; z-index: 2; display: flex; align-items: center; gap: 2px; border: 1px solid #ffffff30; border-radius: 18px; padding: 2px; background: rgba(26, 31, 41, .88); color: white; box-shadow: 0 2px 6px #0002; opacity: 0; pointer-events: none; transition: opacity .12s; }
+.scv-pdf-controls, :is(.scv-pdf-open,.scv-pdf-annotate) { position: absolute; z-index: 2; display: flex; align-items: center; gap: 2px; border: 1px solid #ffffff30; border-radius: 18px; padding: 2px; background: rgba(26, 31, 41, .88); color: white; box-shadow: 0 2px 6px #0002; opacity: 0; pointer-events: none; transition: opacity .12s; }
 .scv-pdf-controls { bottom: 9px; left: 50%; transform: translateX(-50%); max-width: calc(100% - 12px); user-select: none; }
 .scv-pdf-pager { display: flex; align-items: center; gap: 2px; padding-right: 3px; margin-right: 1px; min-width: 0; border-right: 1px solid #ffffff40; }
-.scv-pdf-open { top: 8px; right: 9px; width: 30px; height: 30px; border-radius: 8px; justify-content: center; cursor: pointer; text-decoration: none; touch-action: manipulation; }
-.scv-pdf-holder:hover :is(.scv-pdf-controls,.scv-pdf-open), .scv-pdf-holder:has(:focus-visible) :is(.scv-pdf-controls,.scv-pdf-open) { opacity: 1; pointer-events: auto; }
+:is(.scv-pdf-open,.scv-pdf-annotate) { top: 8px; right: 9px; width: 30px; height: 30px; border-radius: 8px; justify-content: center; cursor: pointer; text-decoration: none; touch-action: manipulation; }
+.scv-pdf-holder:hover :is(.scv-pdf-controls,.scv-pdf-open,.scv-pdf-annotate), .scv-pdf-holder:has(:focus-visible) :is(.scv-pdf-controls,.scv-pdf-open,.scv-pdf-annotate) { opacity: 1; pointer-events: auto; }
 .scv-pdf-holder .scv-pdf-pager { opacity: inherit; }
-.scv-pdf-holder:has(.scv-pdf-panning) :is(.scv-pdf-controls,.scv-pdf-open) { opacity: 0; pointer-events: none; }
+.scv-pdf-holder:has(.scv-pdf-panning) :is(.scv-pdf-controls,.scv-pdf-open,.scv-pdf-annotate) { opacity: 0; pointer-events: none; }
 .scv-pdf-turn { display: grid; place-items: center; min-width: 23px; width: 28px; height: 28px; color: inherit; cursor: pointer; background: none; padding: 0; margin: 0; border: none; border-radius: 50%; touch-action: manipulation; }
-.scv-pdf-turn svg,.scv-pdf-open svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.7; }
+.scv-pdf-turn svg,:is(.scv-pdf-open,.scv-pdf-annotate) svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.7; }
 .scv-pdf-turn:disabled { opacity: .35; cursor: default; }
 .scv-pdf-turn:enabled:hover { background: #ffffff25; }
-.scv-pdf-open:hover { background: var(--scv-accent); }
-.scv-pdf-turn:focus-visible,.scv-pdf-open:focus-visible { outline: 2px solid white; outline-offset: -3px; }
+:is(.scv-pdf-open,.scv-pdf-annotate):hover { background: var(--scv-accent); }
+.scv-pdf-turn:focus-visible,:is(.scv-pdf-open,.scv-pdf-annotate):focus-visible { outline: 2px solid white; outline-offset: -3px; }
 .scv-pdf-position { overflow: hidden; padding: 0 4px; font: 500 12px/1.4 system-ui,sans-serif; font-variant-numeric: tabular-nums; white-space: nowrap; user-select: none; }
 .scv-pdf-position::before { content: attr(data-position); }
 .scv-pdf-holder[aria-busy="true"] .scv-pdf-position { opacity: .65; cursor: progress; }
 .scv-pdf-failure { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; max-width: 100%; background: var(--scv-background); }
 .scv-pdf-preview ~ .scv-pdf-failure { position: absolute; top: 4px; border-radius: 6px; box-shadow: 0 1px 6px #0002; }
 @media (hover: none), (pointer: coarse) {
-  .scv-pdf-controls,.scv-pdf-open { opacity: 1; pointer-events: auto; }
-  .scv-pdf-turn,.scv-pdf-open { width: 34px; height: 34px; }
+  .scv-pdf-controls,:is(.scv-pdf-open,.scv-pdf-annotate) { opacity: 1; pointer-events: auto; }
+  .scv-pdf-turn,:is(.scv-pdf-open,.scv-pdf-annotate) { width: 34px; height: 34px; }
 }
-@media (prefers-reduced-motion: reduce) { .scv-pdf-controls,.scv-pdf-open { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .scv-pdf-controls,:is(.scv-pdf-open,.scv-pdf-annotate) { transition: none; } }
+.scv-pdf-holder .scv-pdf-annotate { right: 49px; }
+.scv-pdf-annotate[data-count]::after { content: attr(data-count); position: absolute; top: -6px; right: -6px; padding: 1px 4px; border-radius: 9px; background: #ffe48a; color: #3c3216; font: 600 10px/1.3 system-ui, sans-serif; }
+.scv-pdf-highlights { position: absolute; inset: 0; pointer-events: none; user-select: none; mix-blend-mode: multiply; }
+.scv-pdf-highlight { position: absolute; background: var(--scv-mark); opacity: .52; }
+:is(.scv-pdf-highlight,.scv-pdf-quote,.scv-pdf-palette button)[data-color="yellow"] { --scv-mark: #ffdb38; }
+:is(.scv-pdf-highlight,.scv-pdf-quote,.scv-pdf-palette button)[data-color="green"] { --scv-mark: #5add9a; }
+:is(.scv-pdf-highlight,.scv-pdf-quote,.scv-pdf-palette button)[data-color="blue"] { --scv-mark: #65b5ff; }
+:is(.scv-pdf-highlight,.scv-pdf-quote,.scv-pdf-palette button)[data-color="pink"] { --scv-mark: #ff87b3; }
+.scv-pdf-annotation-dialog { width: min(480px, 100%); }
+.scv-pdf-annotation-dialog > * { flex-shrink: 0; }
+.scv-pdf-annotation-dialog .scv-feature-status:empty { display: none; }
+.scv-pdf-annotation-dialog textarea { resize: vertical; min-height: 84px; max-height: 36vh; }
+.scv-pdf-annotation-dialog .scv-button { padding: 5px 10px; font-size: 13px; }
+.scv-pdf-annotation-dialog .scv-pdf-remove { margin-right: auto; color: var(--b3-theme-error, #cd3939); }
+.scv-pdf-annotation-list { flex: 1 1 auto; overflow: auto; max-height: 56vh; }
+.scv-pdf-annotation-list > div { display: grid; gap: 6px; padding: 10px 0; border-bottom: 1px solid var(--scv-border); }
+.scv-pdf-annotation-list p, .scv-pdf-quote { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.scv-pdf-annotation-bar, .scv-pdf-palette { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.scv-pdf-annotation-bar strong { margin-right: auto; font-size: 13px; color: var(--scv-muted); }
+.scv-pdf-quote { max-height: 18vh; overflow: auto; padding: 8px 12px; border-left: 4px solid var(--scv-mark); background: var(--scv-surface); font-size: 13px; }
+.scv-pdf-palette .scv-button { display: flex; align-items: center; gap: 6px; }
+.scv-pdf-palette .scv-button::before { content: ''; width: 14px; height: 14px; border-radius: 50%; background: var(--scv-mark); }
 .scv-media-preview .scv-resource-link { padding: 0; margin: 0; border: 0; background: transparent; color: var(--scv-accent); cursor: pointer; text-decoration: none; }
 .scv-media-preview .scv-resource-link:focus-visible,.scv-pdf-preview:focus-visible { outline: 2px solid var(--scv-accent); outline-offset: -3px; }
 .scv-media-preview .scv-media-image { display: block; width: 100%; height: 100%; min-height: 0; min-width: 0; margin: 0; object-fit: contain; }

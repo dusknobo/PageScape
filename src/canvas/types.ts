@@ -21,7 +21,22 @@ export interface DocNode extends BaseNode { kind: 'doc'; docId: string; title: s
 export interface CardTitlePresentation { displayTitle?: string; titleHidden?: boolean }
 export interface TextNode extends BaseNode, CardTitlePresentation { kind: 'text'; text: string }
 export interface PdfProgress { page: number; scale: number }
-export interface FileNode extends BaseNode, CardTitlePresentation { kind: 'file'; file: string; subpath?: string; name?: string; mediaType?: 'image' | 'pdf' | 'audio' | 'video' | 'file'; unresolved?: boolean; pdfProgress?: PdfProgress }
+export interface PdfAnnotation {
+  id: string;
+  page: number;
+  color: 'yellow' | 'green' | 'blue' | 'pink';
+  quote: string;
+  note: string;
+  /** Fractions of the displayed page, relative to its top left. Empty for a page note. */
+  rects: { x: number; y: number; width: number; height: number }[];
+}
+export interface FileNode extends BaseNode, CardTitlePresentation {
+  kind: 'file'; file: string; subpath?: string; name?: string;
+  mediaType?: 'image' | 'pdf' | 'audio' | 'video' | 'file';
+  unresolved?: boolean;
+  pdfProgress?: PdfProgress;
+  pdfAnnotations?: PdfAnnotation[];
+}
 export interface LinkNode extends BaseNode { kind: 'link'; url: string; title?: string }
 export interface GroupNode extends BaseNode { kind: 'group'; title: string; background?: string; backgroundStyle?: 'cover' | 'ratio' | 'repeat'; collapsed?: boolean }
 export type CanvasNode = DocNode | TextNode | GroupNode | FileNode | LinkNode;

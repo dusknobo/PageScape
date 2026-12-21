@@ -3,6 +3,7 @@ import { extractDropIds, MAX_COORDINATE, newCanvasId, normalizeScene } from './m
 import { exportJsonCanvas } from './json-canvas';
 import { arrangeNodes, bounds, curve, nearestSide, portPoint, snapDelta, updateGroupMembership } from './view-geometry';
 import type { Arrangement } from './view-geometry';
+import { closestPort, connectionTarget, type ConnectionTarget } from './connection-target';
 import { downloadBlob, renderNoteMarkdown, safeCanvasUrl } from './view-content';
 import { canvasPng } from './view-export';
 import { canvasContentBounds, canvasVisibility, layoutTree } from './scene-features';
@@ -10,6 +11,7 @@ import { inkStrokes, setInkStrokes } from './ink';
 import { createInkView } from './ink-view';
 import { createCanvasNavigation } from './navigation';
 import { mountPdfCardPreview, pdfOpenControl } from './pdf-preview';
+import { canvasDialog } from './dialog';
 import { parseCardTags } from './card-tags';
 import { canAutoPreview, mountWebCard } from './web-preview';
 
@@ -17,11 +19,33 @@ const COLORS: NodeColor[] = ['neutral', 'red', 'blue', 'green', 'orange', 'yello
 const COLOR_NAMES = ['默认', '红色', '蓝色', '绿色', '橙色', '黄色', '青色', '紫色'];
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const DOCUMENT_ID = /^\d{14}-[a-z0-9]{7}$/;
-type NodeView = { element: HTMLElement; title: HTMLElement; preview?: HTMLElement; kindLabel: HTMLElement; tags: HTMLElement; reading?: HTMLElement; text?: HTMLTextAreaElement; signature?: string; mediaLifetime?: AbortController; repairMedia?: HTMLButtonElement; externalUrl?: string; openPdf?: () => void; preparePdf?: () => Promise<void>; cleanup?: () => void; markdownCleanup?: () => void; editorCleanup?: () => void; editor?: HTMLElement; textSignature?: string };
+type NodeView = {
+  element: HTMLElement;
+  title: HTMLElement;
+  preview?: HTMLElement;
+  kindLabel: HTMLElement;
+  tags: HTMLElement;
+  reading?: HTMLElement;
+  text?: HTMLTextAreaElement;
+  signature?: string;
+  mediaLifetime?: AbortController;
+  repairMedia?: HTMLButtonElement;
+  externalUrl?: string;
+  openPdf?: () => void;
+  editingPdf?: string;
+  refreshAnnotations?: () => void;
+  preparePdf?: () => Promise<void>;
+  cleanup?: () => void;
+  markdownCleanup?: () => void;
+  editorCleanup?: () => void;
+  editor?: HTMLElement;
+  textSignature?: string;
+};
 type Gesture = {
   type: 'pan' | 'drag' | 'resize' | 'marquee' | 'connect' | 'reconnect'; pointer: number; start: Point; before: CanvasScene;
   ids?: Set<string>; nodeId?: string; positions?: Map<string, { x: number; y: number }>; selected?: Set<string>;
   side?: NodeSide; edgeId?: string; edgeEnd?: 'from' | 'to';
+  visible?: ReturnType<typeof canvasVisibility>; moved?: boolean;
 };
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: string): HTMLElementTagNameMap[K] {
@@ -106,8 +130,32 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
   const more = btn('更多工具'); more.setAttribute('aria-expanded', 'false');
   const addLink = btn('添加网页'); const addMedia = btn('添加附件'); const addExistingImages = btn('选择思源已有图片'); const importFile = btn('导入 .canvas'); const exportFile = btn('导出 .canvas'); const exportPng = btn('导出 PNG');
   const mediaInput = el('input', 'scv-file-input'); mediaInput.type = 'file'; mediaInput.multiple = true; mediaInput.hidden = true;
-  let pendingMediaReplace: string | undefined;
-  const chooseMedia = (replaceNodeId?: string) => { pendingMediaReplace = replaceNodeId; mediaInput.multiple = !replaceNodeId; mediaInput.click(); };
+  let pendingMediaReplace: {id: string; valid: () => boolean} | undefined;
+  const chooseMedia = (replaceNodeId?: string) => {
+    const file = replaceNodeId ? node(replaceNodeId) : undefined;
+    if (replaceNodeId && file?.kind !== 'file') return;
+    const identity = () => {
+      const current = replaceNodeId ? node(replaceNodeId) : undefined;
+      if (current?.kind === 'file') return JSON.stringify([scene?.id, current.file, current.unresolved, current.pdfAnnotations]);
+    };
+    const original = identity();
+    const valid = () => {
+      if (identity() === original) return true;
+      setStatus('原附件或批注已变化，请重新选择要替换的卡片', 'error'); return false;
+    };
+    const choose = () => {
+      if (!valid()) return;
+      pendingMediaReplace = replaceNodeId ? {id:replaceNodeId, valid} : undefined;
+      mediaInput.multiple = !replaceNodeId; mediaInput.click();
+    };
+    if (file?.kind !== 'file' || !file.pdfAnnotations?.length) return choose();
+    const dialog = canvasDialog(root.ownerDocument.body, '替换带批注的 PDF', nodeViews.get(file.id)?.mediaLifetime?.signal);
+    dialog.status.textContent = '替换后会移除这张卡片的 ' + file.pdfAnnotations.length + ' 条批注。要保留批注，可以将新附件添加为另一张卡片。';
+    const buttons = el('div', 'scv-dialog-buttons');
+    const cancel = dialog.button('取消', dialog.close);
+    buttons.append(cancel, dialog.button('继续替换', () => { dialog.close(); choose(); }));
+    dialog.panel.append(dialog.status, buttons); cancel.focus();
+  };
   const canvasInput = el('input', 'scv-file-input'); canvasInput.type = 'file'; canvasInput.accept = '.canvas,application/json'; canvasInput.hidden = true;
   const layout = el('select', 'scv-layout-select'); layout.setAttribute('aria-label', '排列所选节点');
   const layouts: [string, string][] = [['', '对齐 / 排列'], ['left', '左对齐'], ['center', '水平居中'], ['right', '右对齐'], ['top', '顶端对齐'], ['middle', '垂直居中'], ['bottom', '底端对齐'], ['distribute-x', '水平等距'], ['distribute-y', '垂直等距'], ['row', '排成一行'], ['column', '排成一列'], ['grid', '网格排列']];
@@ -143,8 +191,8 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
   const marker = svg('marker', { id: markerId, viewBox: '0 0 10 10', refX: '9', refY: '5', markerWidth: '7', markerHeight: '7', orient: 'auto-start-reverse' });
   marker.append(svg('path', { d: 'M 0 0 L 10 5 L 0 10 z', fill: 'context-stroke' })); defs.append(marker); edges.append(defs);
   const edgeLayer = svg('g'); edges.append(edgeLayer);
-  const pendingEdge = svg('path', { class: 'scv-pending-edge', 'marker-end': `url(#${markerId})` }); pendingEdge.style.display = 'none'; edges.append(pendingEdge);
   const connectionHandles = svg('svg', { class: 'scv-edge-controls', 'aria-label': '调整连线端点' });
+  const pendingEdge = svg('path', { class: 'scv-pending-edge', 'marker-end': `url(#${markerId})` }); pendingEdge.style.display = 'none'; connectionHandles.append(pendingEdge);
   world.append(edges, connectionHandles); stage.append(world);
   const marquee = el('div', 'scv-marquee'); marquee.hidden = true; stage.append(marquee);
   const empty = el('div', 'scv-empty');
@@ -165,7 +213,9 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
   let space = false;
   let connectMode = false;
   let boxMode = false;
-  let connectFrom: string | undefined;
+  let connectFrom: { id: string; side?: NodeSide } | undefined;
+  let markedCard: HTMLElement | undefined;
+  let markedPort: HTMLElement | null | undefined;
   let selected = new Set<string>();
   let selectedEdge: string | undefined;
   let boards: CanvasSummary[] = [];
@@ -308,7 +358,8 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
       if (view.text) view.text.readOnly = readOnly();
       if (view.repairMedia) view.repairMedia.disabled = readOnly();
     }
-    for (const [id, view] of nodeViews) view.element.classList.toggle('scv-connection-source', id === connectFrom);
+    const source = gesture?.type === 'connect' ? gesture.nodeId : connectFrom?.id;
+    for (const [id, view] of nodeViews) view.element.classList.toggle('scv-connection-source', id === source);
     positionEdges();
   }
   function release(view: NodeView): void {
@@ -486,8 +537,14 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
     if (item.kind === 'link') view.title.textContent = item.title || (url ? new URL(url).hostname : '网页');
     // Dragging, resizing or changing a label must not restart the media.
     const signature = mediaSignature(item);
-    if (signature === view.signature) return;
+    // A peer can turn the page while this window is composing a note. Apply
+    // that progress after the dialog closes, without discarding the draft.
+    if (signature === view.signature || (item.kind === 'file' && view.editingPdf === item.file && !item.unresolved)) {
+      view.refreshAnnotations?.(); return;
+    }
+    view.editingPdf = undefined;
     view.signature = signature; view.mediaLifetime?.abort(); view.mediaLifetime = new AbortController();
+    view.refreshAnnotations = undefined;
     const { signal } = view.mediaLifetime;
     view.repairMedia = undefined; view.externalUrl = undefined; view.openPdf = undefined; view.preparePdf = undefined;
     target.replaceChildren(); target.removeAttribute('aria-busy');
@@ -546,6 +603,36 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
           const thumbnail = el('div', 'scv-pdf-holder'); target.append(thumbnail);
           preview = mountPdfCardPreview(thumbnail, url, signal, open, {
             initial: item.pdfProgress,
+            annotations: {
+              read() {
+                const current = node(item.id);
+                return current?.kind === 'file' && current.file === item.file ? current.pdfAnnotations ?? [] : [];
+              },
+              writable: () => !readOnly() && !signal.aborted && !disposed && scene?.id === boardId && nodeViews.get(item.id) === view,
+              editing(closed) {
+                view.editingPdf = item.file;
+                void closed.then(() => {
+                  if (signal.aborted || disposed) return;
+                  view.editingPdf = undefined;
+                  const current = node(item.id);
+                  if (current?.kind === 'file') renderMedia(view, current);
+                });
+              },
+              save(items) {
+                const card = node(item.id);
+                if (!scene || !this.writable() || card?.kind !== 'file' || card.file !== item.file || gesture) {
+                  throw new Error('画布状态已变化，请重新打开批注');
+                }
+                const next = { ...card };
+                if (items.length) next.pdfAnnotations = items;
+                else delete next.pdfAnnotations;
+                normalizeScene({ ...scene, nodes: scene.nodes.map(value => value === card ? next : value) });
+                edit(() => {
+                  if (items.length) card.pdfAnnotations = items;
+                  else delete card.pdfAnnotations;
+                });
+              },
+            },
             changed(progress) {
               if (signal.aborted || disposed || !scene || scene.id !== boardId || readOnly()) return;
               const card = node(item.id);
@@ -566,6 +653,7 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
               invoke(() => options.onChange(clone(committed)));
             },
           });
+          view.refreshAnnotations = preview.refreshAnnotations;
         } else {
           const retryOpen = btn('暂时无法确认附件，点击打开');
           retryOpen.addEventListener('click', open, { signal }); target.append(retryOpen);
@@ -739,12 +827,21 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
     if (editNow) beginNote(id);
     return id;
   }
+  function validConnection(from: string, to: string, replacing?: string): boolean {
+    if (!mutable()) return false;
+    if (from === to || !node(from) || !node(to)) { setStatus('请选择另一个节点作为连线终点'); return false; }
+    if (scene?.edges.some(edge => edge.id !== replacing && edge.from === from && edge.to === to)) { setStatus('这两个节点之间已有同向连线'); return false; }
+    return true;
+  }
   function addConnection(from: string, to: string, fromSide?: NodeSide, toSide?: NodeSide): void {
-    if (!mutable()) return;
-    if (from === to || !node(from) || !node(to)) { setStatus('请选择另一个节点作为连线终点'); return; }
-    if (scene?.edges.some(edge => edge.from === from && edge.to === to)) { setStatus('这两个节点之间已有同向连线'); return; }
+    if (!validConnection(from, to)) return;
     edit(() => { scene!.edges.push({ id: uid('edge'), from, to, label: '', color: 'neutral', ...(fromSide ? { fromSide } : {}), ...(toSide ? { toSide } : {}) }); });
     setStatus('连线已添加，双击连线可填写说明');
+  }
+  function chooseEndpoint(id: string, side?: NodeSide): void {
+    if (!connectFrom) { connectFrom = { id, side }; setStatus('选择连线终点，Esc 取消'); }
+    else { addConnection(connectFrom.id, id, connectFrom.side, side); connectFrom = undefined; }
+    updateSelection();
   }
   function requestText(title: string, initial: string, submit: (value: string) => void, maxLength = 300): void {
     closeDialog?.();
@@ -953,13 +1050,86 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
     scene.viewport = { x: (stage.clientWidth - (maxX - minX) * zoom) / 2 - minX * zoom, y: (stage.clientHeight - (maxY - minY) * zoom) / 2 - minY * zoom, zoom };
     updateViewport(); emit();
   }
+  function markTarget(target?: ConnectionTarget): void {
+    const card = target && nodeViews.get(target.node.id)?.element;
+    const port = card?.querySelector<HTMLElement>(`:scope > .scv-node-port[data-side="${target?.side}"]`);
+    if (markedCard !== card) {
+      markedCard?.classList.remove('scv-connection-target');
+      card?.classList.add('scv-connection-target'); markedCard = card;
+    }
+    if (markedPort !== port) {
+      markedPort?.classList.remove('scv-port-target');
+      port?.classList.add('scv-port-target'); markedPort = port;
+    }
+  }
+  function previewConnection(drag: Gesture, event: PointerEvent, at: Point): void {
+    if (!scene || !drag.visible) return;
+    const edge = drag.edgeId && scene.edges.find(edge => edge.id === drag.edgeId);
+    const reverse = drag.edgeEnd === 'from';
+    const fixed = drag.visible.representative.get(edge ? reverse ? edge.to : edge.from : drag.nodeId!);
+    if (!fixed) return;
+    const hit = connectionTarget(stage, event, drag.visible, at, scene.viewport.zoom);
+    const target = hit && hit !== 'empty' && hit.node.id !== fixed.id ? hit : undefined;
+    markTarget(target);
+    const end = target ? portPoint(target.node, target.side) : at;
+    const side = (edge ? reverse ? edge.toSide : edge.fromSide : drag.side) || nearestSide(fixed, end);
+    const start = portPoint(fixed, side);
+    pendingEdge.setAttribute('d', reverse ? curve(end, start, target?.side, side) : curve(start, end, side, target?.side));
+    pendingEdge.style.display = '';
+  }
+  function finishConnection(drag: Gesture, event: PointerEvent): void {
+    if (!scene || !drag.visible) return;
+    const current = point(event);
+    const at = toWorld(current);
+    const target = connectionTarget(stage, event, drag.visible, at, scene.viewport.zoom);
+    const tapped = !drag.moved && Math.hypot(current.x - drag.start.x, current.y - drag.start.y) < 4
+      && (!target || target === 'empty' || drag.type === 'reconnect' || target.node.id === drag.nodeId);
+    stage.classList.remove('scv-linking'); markTarget();
+    if (tapped && connectMode && drag.type === 'connect') { chooseEndpoint(drag.nodeId!, drag.side); return; }
+    connectFrom = undefined; updateSelection();
+    if (tapped || !target || !mutable()) return;
+    if (drag.type === 'reconnect') {
+      const edge = scene.edges.find(edge => edge.id === drag.edgeId);
+      if (!edge || target === 'empty') return;
+      const from = drag.edgeEnd === 'from';
+      const id = target.node.id;
+      if (drag.visible.representative.get(from ? edge.to : edge.from)?.id === id) return;
+      if (!validConnection(from ? id : edge.from, from ? edge.to : id, edge.id)) return;
+      edit(() => {
+        if (from) { edge.from = id; edge.fromSide = target.side; }
+        else { edge.to = id; edge.toSide = target.side; }
+      });
+      return;
+    }
+    if (target !== 'empty') { addConnection(drag.nodeId!, target.node.id, drag.side, target.side); return; }
+    if (!node(drag.nodeId!)) return;
+    const created = uid('text');
+    edit(() => {
+      scene!.nodes.push({ id: created, kind: 'text', text: '', x: at.x - 100, y: at.y - 70, width: 260, height: 180, color: 'neutral' });
+      scene!.edges.push({ id: uid('edge'), from: drag.nodeId!, to: created, fromSide: drag.side || 'right', toSide: 'left', label: '', color: 'neutral' });
+      selected = new Set([created]); selectedEdge = undefined;
+    });
+    beginNote(created);
+  }
   function startGesture(type: Gesture['type'], event: PointerEvent, extra: Partial<Gesture> = {}): void {
     if (!scene) return;
     gesture = { type, pointer: event.pointerId, start: point(event), before: clone(scene), ...extra };
+    if (type === 'connect' || type === 'reconnect') {
+      gesture.visible = canvasVisibility(scene);
+      stage.focus({ preventScroll: true }); stage.classList.add('scv-linking');
+      updateSelection();
+    }
     stage.setPointerCapture(event.pointerId); stage.classList.toggle('scv-panning', type === 'pan'); event.preventDefault();
   }
   function cancelGesture(): void {
     if (!gesture || !scene) return;
+    if (gesture.type === 'connect' || gesture.type === 'reconnect') {
+      const { pointer } = gesture;
+      gesture = undefined; connectFrom = undefined;
+      if (stage.hasPointerCapture(pointer)) stage.releasePointerCapture(pointer);
+      stage.classList.remove('scv-linking'); markTarget(); pendingEdge.style.display = 'none';
+      updateSelection(); return;
+    }
     const { revision, updatedAt } = scene;
     scene = gesture.before; scene.revision = revision; scene.updatedAt = updatedAt;
     gesture = undefined; pendingEdge.style.display = 'none'; marquee.hidden = true;
@@ -980,14 +1150,14 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
     if (edge) { selected.clear(); selectedEdge = edge.dataset.edgeId; updateSelection(); stage.focus({ preventScroll: true }); event.stopPropagation(); return; }
     if (id) {
       if (editing(event.target)) { selectNode(id, false); return; }
-      if (connectMode && !target?.closest('.scv-node-resize')) {
-        if (!connectFrom) { connectFrom = id; setStatus('选择连线终点，Esc 取消'); }
-        else { addConnection(connectFrom, id); connectFrom = undefined; }
-        updateSelection(); event.preventDefault(); return;
-      }
-      if (target?.closest('.scv-node-port')) {
+      const port = target?.closest<HTMLElement>('.scv-node-port');
+      if (port) {
         if (!mutable()) return;
-        connectFrom = id; updateSelection(); pendingEdge.style.display = ''; startGesture('connect', event, { nodeId: id, side: target.closest<HTMLElement>('.scv-node-port')?.dataset.side as NodeSide }); return;
+        const source = closestPort(stage, event) || port;
+        startGesture('connect', event, { nodeId: source.parentElement?.dataset.scvNodeId || id, side: source.dataset.side as NodeSide }); return;
+      }
+      if (connectMode && !target?.closest('.scv-node-resize')) {
+        chooseEndpoint(id); event.preventDefault(); return;
       }
       if (target?.closest('.scv-node-resize')) {
         if (!mutable()) return;
@@ -1054,14 +1224,9 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
       selected = new Set(gesture.selected);
       for (const item of scene.nodes) if (item.x <= b.x && item.x + item.width >= a.x && item.y <= b.y && item.y + item.height >= a.y) selected.add(item.id);
       updateSelection();
-    } else if (gesture.type === 'connect') {
-      const from = node(gesture.nodeId!); if (!from) return;
-      const a = portPoint(from, gesture.side || 'right'); pendingEdge.setAttribute('d', curve(a, toWorld(current), gesture.side || 'right', 'left'));
-    } else if (gesture.type === 'reconnect') {
-      const edge = scene.edges.find(edge => edge.id === gesture!.edgeId); if (!edge) return;
-      const fixed = node(gesture.edgeEnd === 'from' ? edge.to : edge.from); if (!fixed) return;
-      const a = portPoint(fixed, gesture.edgeEnd === 'from' ? edge.toSide || 'left' : edge.fromSide || 'right');
-      pendingEdge.style.display = ''; pendingEdge.setAttribute('d', edgePath(a, toWorld(current)));
+    } else if (gesture.type === 'connect' || gesture.type === 'reconnect') {
+      if (Math.hypot(dx, dy) >= 4) gesture.moved = true;
+      previewConnection(gesture, event, toWorld(current));
     }
   }, { signal: lifetime.signal });
   stage.addEventListener('pointerup', event => {
@@ -1069,27 +1234,20 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
     const completed = gesture; gesture = undefined;
     if (stage.hasPointerCapture(event.pointerId)) stage.releasePointerCapture(event.pointerId);
     stage.classList.remove('scv-panning'); marquee.hidden = true; pendingEdge.style.display = 'none';
-    if (completed.type === 'connect') {
-      const hit = document.elementFromPoint(event.clientX, event.clientY);
-      const target = hit?.closest<HTMLElement>('.scv-node');
-      const at = toWorld(point(event));
-      const portSide = hit?.closest<HTMLElement>('.scv-node-port')?.dataset.side as NodeSide | undefined;
-      if (target?.dataset.scvNodeId && root.contains(target)) addConnection(completed.nodeId!, target.dataset.scvNodeId, completed.side, portSide || nearestSide(node(target.dataset.scvNodeId)!, at));
-      else if (mutable()) {
-        let created = ''; edit(() => { created = uid('text'); scene!.nodes.push({ id: created, kind: 'text', text: '', x: at.x - 100, y: at.y - 70, width: 260, height: 180, color: 'neutral' }); scene!.edges.push({ id: uid('edge'), from: completed.nodeId!, to: created, fromSide: completed.side || 'right', toSide: 'left', label: '', color: 'neutral' }); selected = new Set([created]); }); beginNote(created);
-      }
-      connectFrom = undefined; updateSelection();
-    } else if (completed.type === 'reconnect') {
-      const hit = document.elementFromPoint(event.clientX, event.clientY);
-      const target = hit?.closest<HTMLElement>('.scv-node'); const targetId = target?.dataset.scvNodeId;
-      if (targetId && node(targetId) && mutable()) edit(() => { const edge = scene!.edges.find(edge => edge.id === completed.edgeId)!; const side = hit?.closest<HTMLElement>('.scv-node-port')?.dataset.side as NodeSide | undefined || nearestSide(node(targetId)!, toWorld(point(event))); if (completed.edgeEnd === 'from') { edge.from = targetId; edge.fromSide = side; } else { edge.to = targetId; edge.toSide = side; } });
+    if (completed.type === 'connect' || completed.type === 'reconnect') {
+      finishConnection(completed, event);
     } else if (completed.type !== 'marquee') {
       if (completed.type === 'drag' && completed.ids) updateGroupMembership(scene, completed.ids);
       if (completed.type === 'resize') updateGroupMembership(scene, new Set(scene.nodes.map(item => item.id)));
       commit(completed.before, completed.type !== 'pan');
     }
   }, { signal: lifetime.signal });
-  stage.addEventListener('pointercancel', cancelGesture, { signal: lifetime.signal });
+  stage.addEventListener('pointercancel', event => {
+    if (event.pointerId === gesture?.pointer) cancelGesture();
+  }, { signal: lifetime.signal });
+  stage.addEventListener('lostpointercapture', event => {
+    if (event.target === stage && event.pointerId === gesture?.pointer) cancelGesture();
+  }, { signal: lifetime.signal });
   stage.addEventListener('dblclick', event => {
     const target = event.target instanceof Element ? event.target : null;
     if (target?.closest('.scv-native-editor,.scv-pdf-holder,a,button,video,audio,iframe,webview')) return;
@@ -1244,7 +1402,13 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
   addExistingImages.addEventListener('click', () => { if (mutable() && options.onAddExistingImages) invoke(options.onAddExistingImages); }, { signal: lifetime.signal });
   addMedia.hidden = !options.onAddMedia; importFile.hidden = !options.onImportCanvas;
   addMedia.addEventListener('click', () => { if (mutable()) chooseMedia(); }, { signal: lifetime.signal });
-  mediaInput.addEventListener('change', () => { const replacement = pendingMediaReplace; pendingMediaReplace = undefined; if (mutable() && mediaInput.files?.length) options.onAddMedia?.([...mediaInput.files], getCenter(), replacement); mediaInput.value = ''; }, { signal: lifetime.signal });
+  mediaInput.addEventListener('change', () => {
+    const replacement = pendingMediaReplace; pendingMediaReplace = undefined;
+    if (mutable() && mediaInput.files?.length && (!replacement || replacement.valid())) {
+      options.onAddMedia?.([...mediaInput.files], getCenter(), replacement?.id);
+    }
+    mediaInput.value = '';
+  }, { signal: lifetime.signal });
   mediaInput.addEventListener('cancel', () => { pendingMediaReplace = undefined; mediaInput.value = ''; }, { signal: lifetime.signal });
   importFile.addEventListener('click', () => { if (mutable()) canvasInput.click(); }, { signal: lifetime.signal });
   canvasInput.addEventListener('change', () => { if (mutable() && canvasInput.files?.[0]) options.onImportCanvas?.(canvasInput.files[0]); canvasInput.value = ''; }, { signal: lifetime.signal });
@@ -1274,7 +1438,7 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
   }
   connect.addEventListener('click', () => {
     connectMode = !connectMode; connectFrom = undefined; connect.setAttribute('aria-pressed', String(connectMode));
-    if (connectMode) { boxMode = false; marqueeMode.setAttribute('aria-pressed', 'false'); setStatus('依次点击两个节点连线，Esc 退出'); }
+    if (connectMode) { boxMode = false; marqueeMode.setAttribute('aria-pressed', 'false'); setStatus('依次点击两个节点，或从圆点拖到另一张卡片，Esc 退出'); }
     updateSelection();
   }, { signal: lifetime.signal });
   marqueeMode.addEventListener('click', () => {

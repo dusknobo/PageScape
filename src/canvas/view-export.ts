@@ -32,7 +32,25 @@ export async function canvasPng(scene: CanvasScene, world: HTMLElement, signal: 
       const page = source.querySelector<HTMLCanvasElement>('canvas.scv-pdf-page');
       if (!page?.width || !page.height) throw new Error('PDF 页面尚未加载完成');
       const pageImage = document.createElement('img');
-      pageImage.src = page.toDataURL('image/png');
+      const marks = source.querySelectorAll<HTMLElement>('.scv-pdf-highlight');
+      let bitmap = page;
+      if (marks.length) {
+        // Compose highlights on a copy, leaving the reader and the original PDF untouched.
+        bitmap = document.createElement('canvas');
+        bitmap.width = page.width; bitmap.height = page.height;
+        const context = bitmap.getContext('2d');
+        if (!context) throw new Error('无法导出 PDF 高亮');
+        context.drawImage(page, 0, 0);
+        context.globalCompositeOperation = 'multiply';
+        for (const mark of marks) {
+          const style = getComputedStyle(mark);
+          context.fillStyle = style.backgroundColor; context.globalAlpha = Number(style.opacity);
+          const {left, top, width, height} = mark.style;
+          context.fillRect(parseFloat(left) * page.width / 100, parseFloat(top) * page.height / 100,
+            parseFloat(width) * page.width / 100, parseFloat(height) * page.height / 100);
+        }
+      }
+      pageImage.src = bitmap.toDataURL('image/png');
       pageImage.style.cssText = 'display:block;width:100%;height:100%;object-fit:contain;min-width:0;min-height:0';
       target.append(pageImage);
     } else if (source.matches('.scv-node-link > .scv-media-preview')) {
@@ -41,7 +59,7 @@ export async function canvasPng(scene: CanvasScene, world: HTMLElement, signal: 
       addresses.set(target, address);
     } else {
       for (const child of source.childNodes) {
-        if (child instanceof Element && child.matches('.scv-ink-layer,.scv-ink-draft,.scv-pdf-controls,.scv-pdf-open,.scv-pdf-preview ~ .scv-pdf-failure')) continue;
+        if (child instanceof Element && child.matches('.scv-ink-layer,.scv-ink-draft,.scv-pdf-controls,.scv-pdf-open,.scv-pdf-annotate,.scv-pdf-preview ~ .scv-pdf-failure')) continue;
         target.append(child instanceof Element ? copyTree(child) : child.cloneNode(true));
       }
     }

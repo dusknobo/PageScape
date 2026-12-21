@@ -19,7 +19,7 @@ export function canvasDialog(anchor: HTMLElement, title: string, signal?: AbortS
   panel.addEventListener('keydown', event => {
     if (event.key === 'Escape') { event.preventDefault(); close(); }
     if (event.key === 'Tab') {
-      const controls = [...panel.querySelectorAll<HTMLElement>('button:not(:disabled),input,select,[tabindex="0"]')].filter(element => !element.hidden);
+      const controls = [...panel.querySelectorAll<HTMLElement>('button:not(:disabled),input,textarea,select,[tabindex="0"]')].filter(element => !element.hidden);
       const first = controls[0], last = controls[controls.length - 1];
       if (event.shiftKey && doc.activeElement === first) { event.preventDefault(); last?.focus(); }
       else if (!event.shiftKey && doc.activeElement === last) { event.preventDefault(); first?.focus(); }

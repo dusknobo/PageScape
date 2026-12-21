@@ -13,7 +13,7 @@ PageScape is a SiYuan plugin for live child-document previews and editable, docu
 - **Live child cards:** preview direct child documents inside the parent note, with configurable columns, height and images.
 - **Shared inline Canvas:** insert an existing canvas or create one at the cursor; all references share the same source layout.
 - **Document, text and media cards:** Markdown notes, document fragments, images, PDFs, audio, video and web links.
-- **Drawing and reading** – Draw with pen pressure, select PDF text and save each card’s page and zoom with the board.
+- **Drawing and reading** – Draw with pen pressure and save each PDF card’s highlights, notes, page and zoom with the board.
 - **Layout tools:** multi-selection, copy/paste, undo/redo, colors, alignment, distribution, grid and connection-based tree layouts.
 - **Groups and connections:** collapsible groups, background images, labeled edges, directional arrows, reconnection and endpoint navigation.
 - **Follow children:** automatically add new child documents without moving existing cards. Removed children are marked; manually removed cards stay excluded.
@@ -43,7 +43,7 @@ Check web links before sharing a PNG. The image includes the full URL, which may
 
 Requires SiYuan **3.8.3** or later. Search for **PageScape** under Settings → Marketplace → Plugins. Users of 0.7.0 and 0.8.0 can update directly. For manual upgrades, save your boards and disable the plugin before replacing its files.
 
-**Update all devices to v0.9.4 or later before editing shared boards.** Older releases cannot display ink and may discard PDF reading progress when saving.
+**Use a version that supports PDF annotations on every device that edits a shared board.** Older releases may discard annotations when saving. Select PDF text and click the speech bubble at the top right to highlight it or add a comment. With no selection, use the same button to write a page note or browse annotations. Annotations stay with the board and leave the PDF unchanged.
 
 ### Manual installation
 

@@ -5,7 +5,8 @@ import { canvasDocumentContent, parseCanvasDocument } from '../src/canvas/docume
 import { hitsInk, inkBounds, inkPath, inkStrokes, setInkStrokes, MAX_INK_POINTS, MAX_INK_STROKE_POINTS, MAX_INK_STROKES } from '../src/canvas/ink';
 import { appendTemplate } from '../src/canvas/scene-features';
 import { exportJsonCanvas, importJsonCanvas, JSON_CANVAS_EXTENSION as EXT } from '../src/canvas/json-canvas';
-import type { CanvasScene } from '../src/canvas/types';
+import type { CanvasScene, PdfAnnotation } from '../src/canvas/types';
+import { MAX_PDF_ANNOTATIONS, MAX_PDF_NOTE, MAX_PDF_QUOTE, MAX_PDF_RECTS, normalizePdfAnnotations } from '../src/canvas/pdf-annotations';
 import { safeCanvasUrl } from '../src/canvas/view-content';
 import { normalizeCardTags, parseCardTags } from '../src/canvas/card-tags';
 
@@ -78,6 +79,64 @@ test('invalid PDF progress and progress on unrelated resources are ignored witho
     { file: 'https://example.org/book.pdf', mediaType: 'pdf' }, { unresolved: true }]) {
     const card = { ...node, ...source };
     assert.deepEqual(normalizeScene({ ...scene, nodes: [{ ...card, pdfProgress }] }).nodes, [card]);
+  }
+});
+
+const highlight: PdfAnnotation = {
+  id: 'mark-1', page: 2, color: 'green', quote: '第一行\n第二行', note: '',
+  rects: [{ x: 0, y: .1, width: 1, height: .02 }, { x: .1, y: .15, width: .35, height: .02 }],
+};
+const pageNote: PdfAnnotation = {
+  id: 'page-1', page: 4, color: 'pink', quote: '', note: '  评语\n;;;\n<strong>保留原文</strong>  ', rects: [],
+};
+
+test('highlights and page notes round-trip per PDF card in SiYuan documents and JSON Canvas', () => {
+  const scene = createScene('PDF 批注');
+  const file = { ...geometry, kind: 'file', color: 'neutral', file: 'assets/book.pdf' } as const;
+  scene.nodes = [
+    { ...file, id: 'first', pdfProgress: { page: 5, scale: 1.5 }, pdfAnnotations: [highlight, pageNote] },
+    { ...file, id: 'second', mediaType: 'pdf', pdfAnnotations: [{ ...highlight, color: 'blue', note: '同一个文件，另一张卡片' }] },
+    { ...file, id: 'third', file: '/assets/book.PDF?v=3#page=4', mediaType: 'file', pdfAnnotations: [{ ...pageNote, color: 'yellow' }] },
+    { ...file, id: 'plain' },
+  ];
+  const reopened = parseCanvasDocument(canvasDocumentContent(scene)).scene;
+  assert.deepEqual(reopened.nodes, scene.nodes);
+  const exported = exportJsonCanvas(reopened);
+  assert.deepEqual((exported.nodes[0][EXT] as Record<string, unknown>).pdfAnnotations, [highlight, pageNote]);
+  assert.equal(Object.hasOwn(exported.nodes[3][EXT] as object, 'pdfAnnotations'), false);
+  assert.deepEqual(importJsonCanvas(JSON.stringify(exported)).scene.nodes, scene.nodes);
+  const copy = normalizePdfAnnotations([highlight])!;
+  assert.notEqual(copy[0], highlight);
+  assert.notEqual(copy[0].rects[0], highlight.rects[0]);
+  assert.equal(normalizePdfAnnotations([]), undefined);
+});
+
+test('invalid PDF annotations fail without truncating notes, accepting unsafe positions or overwriting a card', () => {
+  const scene = createScene('PDF 校验');
+  const card = { ...geometry, id: 'pdf', kind: 'file', color: 'neutral', file: 'assets/book.pdf' } as const;
+  const check = (pdfAnnotations: unknown) => normalizeScene({ ...scene, nodes: [{ ...card, pdfAnnotations }] });
+  const rect = highlight.rects[0];
+  for (const invalid of [
+    null, false, {}, [null], [highlight, highlight], [{ ...highlight, extra: 'unknown' }],
+    ...['', '../unsafe', 1].map(id => [{ ...highlight, id }]),
+    ...[NaN, Infinity, 0, -1, 1.5, 2 ** 53, '2'].map(page => [{ ...highlight, page }]),
+    ...[{ x: NaN }, { x: -.1 }, { y: Infinity }, { y: 1 }, { width: 0 }, { height: -1 }, { width: 1.1 },
+      { x: .5 }, { height: 1 }, { width: '1' }].map(change => [{ ...highlight, rects: [{ ...rect, ...change }] }]),
+    [{ ...highlight, rects: [{}] }], [{ ...highlight, rects: [null] }], [{ ...highlight, color: 'red' }], [{ ...highlight, rects: [] }],
+    [{ ...highlight, quote: ' ' }], [{ ...pageNote, note: '  ' }], [{ ...pageNote, quote: 'no location' }],
+    [{ ...highlight, note: '文'.repeat(MAX_PDF_NOTE + 1) }], [{ ...highlight, quote: 'x'.repeat(MAX_PDF_QUOTE + 1) }],
+    [{ ...highlight, rects: Array(MAX_PDF_RECTS + 1).fill(rect) }],
+    Array.from({ length: MAX_PDF_ANNOTATIONS + 1 }, (_, id) => ({ ...highlight, id: String(id) })),
+  ]) assert.throws(() => check(invalid), /PDF 批注|PDF 卡片/);
+  const full = { ...highlight, rects: Array(MAX_PDF_RECTS).fill(rect), quote: 'x'.repeat(MAX_PDF_QUOTE), note: '文'.repeat(MAX_PDF_NOTE) };
+  assert.deepEqual(normalizePdfAnnotations([full]), [full]);
+  const many = Array.from({ length: MAX_PDF_ANNOTATIONS }, (_, id) => ({ ...pageNote, id: String(id) }));
+  assert.deepEqual(normalizePdfAnnotations(many), many);
+  assert.throws(() => check(many.map(mark => ({ ...mark, note: full.note }))), /文字总量/);
+  const broken = { ...geometry, type: 'file', id: card.id, file: card.file, [EXT]: { pdfAnnotations: [highlight, highlight] } };
+  assert.throws(() => importJsonCanvas({ nodes: [broken] }), /批注 ID/);
+  for (const source of [{ file: 'assets/image.png' }, { file: 'https://example.org/book.pdf' }, { mediaType: 'image' }, { unresolved: true }]) {
+    assert.throws(() => normalizeScene({ ...scene, nodes: [{ ...card, ...source, pdfAnnotations: [pageNote] }] }), /本地 PDF/);
   }
 });
 

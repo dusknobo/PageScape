@@ -51,6 +51,7 @@ PDF 翻页集成测试需要先运行 `test:canvas-pdf` 安装测试插件。下
 ```sh
 npm run test:canvas-navigation
 npm run test:canvas-dialog-theme
+npm run test:canvas-connection
 npm run test:canvas-pdf-preview
 npm run test:canvas-pdf-storage
 npm run test:canvas-ink

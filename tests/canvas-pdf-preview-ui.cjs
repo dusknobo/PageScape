@@ -392,7 +392,7 @@ function pdfFixture(paddingBytes = 0) {
     const card = (tab, id) => tab.locator('[data-scv-node-id="' + id + '"]');
     async function reading(tab, id, number, scale) {
       const reader = card(tab, id).locator('.scv-pdf-preview');
-      await reader.locator('canvas.scv-pdf-page').waitFor({timeout:15000});
+      await reader.locator('canvas.scv-pdf-page[data-page="' + number + '"]').waitFor({timeout:15000});
       assert.equal(await reader.locator('canvas').getAttribute('data-page'), String(number));
       assert.equal(await reader.getAttribute('data-zoom'), String(scale));
     }
@@ -429,6 +429,168 @@ function pdfFixture(paddingBytes = 0) {
     assert.equal(await restored.evaluate(() => { editor.dispose(); return edits.length + opened.length; }), 1, 'Only the fit action should edit the card');
     await restored.close();
     report.passed.push('Two cards of one PDF restore independent pages and zoom from the document across inline and standalone views');
+
+    // Measure the actual PDF.js text, not the annotation geometry. Select the
+    // second word so a highlight spanning the whole text run would fail.
+    const wordBounds = tab => card(tab, 'visible').locator('.scv-pdf-text span').filter({hasText:'PageScape reader'}).first().evaluate(span => {
+      const range = document.createRange(), text = span.firstChild;
+      range.setStart(text, text.data.indexOf('reader'));
+      range.setEnd(text, text.data.length);
+      return range.getBoundingClientRect().toJSON();
+    });
+    const highlight = tab => card(tab, 'visible').locator('.scv-pdf-highlight');
+    async function checkHighlight(tab, color) {
+      const mark = highlight(tab);
+      await mark.waitFor({timeout:10000});
+      assert.equal(await mark.getAttribute('data-color'), color);
+      const expected = await wordBounds(tab), actual = await mark.boundingBox();
+      for (const key of ['x','y','width','height']) {
+        assert.ok(Math.abs(actual[key] - expected[key]) < 1.5, `Highlight ${key} should follow the selected word, got ${actual[key]}, expected ${expected[key]}`);
+      }
+      assert.equal(await card(tab, 'later').locator('.scv-pdf-highlight').count(), 0);
+      assert.deepEqual(await tab.evaluate(() => opened), []);
+    }
+    async function pdfTool(tab, action, number) {
+      const node = card(tab, 'visible');
+      await node.locator('.scv-pdf-preview').hover();
+      await node.locator('.scv-pdf-' + action).click();
+      if (number) await node.locator('canvas[data-page="' + number + '"]').waitFor({timeout:15000});
+    }
+    const dialog = tab => tab.getByRole('dialog', {name:'PDF 批注'});
+    const action = (tab, name) => dialog(tab).getByRole('button', {name, exact:true}).click();
+    const marking = await openBoard('pdf-annotation', true, 400);
+    await reading(marking, 'visible', 1, 1);
+    await reading(marking, 'later', 1, 1);
+    const annotator = card(marking, 'visible').locator('.scv-pdf-annotate');
+    await card(marking, 'visible').locator('.scv-pdf-preview').hover();
+    await annotator.hover();
+    const toolBox = await annotator.boundingBox();
+    const toolX = toolBox.x + toolBox.width / 2, toolY = toolBox.y + toolBox.height / 2;
+    await marking.mouse.down();
+    await marking.mouse.move(toolX + 10, toolY);
+    await marking.mouse.move(toolX, toolY);
+    await marking.mouse.up();
+    assert.equal(await dialog(marking).count(), 0, 'Dragging across the icon should not open a dialog');
+    const word = await wordBounds(marking);
+    await marking.mouse.move(word.left + 1, word.y + word.height / 2);
+    await marking.mouse.down();
+    await marking.mouse.move(word.right - 1, word.y + word.height / 2, {steps:8});
+    await marking.mouse.up();
+    assert.equal(await marking.evaluate(() => getSelection().toString()), 'reader');
+    await pdfTool(marking, 'annotate');
+    assert.equal(await dialog(marking).locator('.scv-pdf-quote').textContent({timeout:5000}), 'reader');
+    await action(marking, '黄色');
+    await action(marking, '保存批注');
+    await checkHighlight(marking, 'yellow');
+    const [marks, unmarked] = await marking.evaluate(() => edits.at(-1).nodes.map(node => node.pdfAnnotations));
+    assert.equal(marks.length, 1);
+    assert.equal(unmarked, undefined);
+    assert.equal(marks[0].quote, 'reader');
+    assert.equal(marks[0].note, '');
+    assert.equal(marks[0].page, 1);
+    assert.equal(marks[0].rects.length, 1);
+    await pdfTool(marking, 'zoom-in');
+    await reading(marking, 'visible', 1, 1.25);
+    await checkHighlight(marking, 'yellow');
+    await pdfTool(marking, 'next', 2);
+    assert.equal(await highlight(marking).count(), 0, 'Do not highlight the same words on other pages');
+    await pdfTool(marking, 'prev', 1);
+    await checkHighlight(marking, 'yellow');
+    const annotated = await marking.evaluate(() => { editor.dispose(); return edits.at(-1); });
+    await marking.close();
+    report.passed.push('Selecting just one word creates a highlight that follows real PDF zoom and page turns on its own card');
+
+    const reviewing = await openBoard('pdf-annotation', false, 400, annotated);
+    await reading(reviewing, 'visible', 1, 1.25);
+    await reading(reviewing, 'later', 1, 1);
+    await checkHighlight(reviewing, 'yellow');
+    assert.equal(await reviewing.evaluate(() => edits.length), 0, 'Restoring highlights must not edit the document');
+    const tools = reviewing.getByRole('button', {name:/^(更多工具|收起工具)$/});
+    if (await tools.getAttribute('aria-expanded') !== 'true') await tools.click();
+    const exported = reviewing.waitForEvent('download', {timeout:15000});
+    await reviewing.getByRole('button', {name:'导出 PNG', exact:true}).click();
+    const snapshot = await fs.readFile(await (await exported).path());
+    const yellow = await reviewing.evaluate(async url => {
+      const image = new Image(); image.src = url; await image.decode();
+      const canvas = document.createElement('canvas'); canvas.width = image.width; canvas.height = image.height;
+      const ctx = canvas.getContext('2d'); ctx.drawImage(image, 0, 0);
+      const data = ctx.getImageData(0, 0, image.width, image.height).data;
+      const counts = [0,0];
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i] > 210 && data[i+1] > 190 && data[i+1] - data[i+2] > 35) counts[Number(i / 4 % image.width >= image.width / 2)]++;
+      }
+      return counts;
+    }, 'data:image/png;base64,' + snapshot.toString('base64'));
+    assert.ok(yellow[0] > 400 && yellow[1] < 20, 'Only the annotated card exports a yellow highlight: ' + yellow);
+    report.passed.push('PNG includes the saved highlight only on the annotated PDF card');
+
+    const note = '读到这里\n<em>备注</em>';
+    await pdfTool(reviewing, 'annotate');
+    await action(reviewing, '编辑');
+    await action(reviewing, '蓝色');
+    await dialog(reviewing).getByLabel('批注内容').fill(note);
+    await action(reviewing, '保存批注');
+    await checkHighlight(reviewing, 'blue');
+    const changed = {...marks[0], color:'blue', note};
+    const currentMarks = () => reviewing.evaluate(() => edits.at(-1).nodes[0].pdfAnnotations || []);
+    assert.deepEqual(await currentMarks(), [changed]);
+    await pdfTool(reviewing, 'annotate');
+    const list = dialog(reviewing).locator('.scv-pdf-annotation-list');
+    assert.ok((await list.textContent()).includes(note));
+    assert.equal(await list.locator('em').count(), 0);
+    await action(reviewing, '编辑');
+    await action(reviewing, '删除批注');
+    assert.deepEqual(await currentMarks(), []);
+    assert.equal(await highlight(reviewing).count(), 0);
+    const history = name => reviewing.getByRole('button', {name, exact:true}).click();
+    await history('撤销');
+    await checkHighlight(reviewing, 'blue');
+    assert.deepEqual(await currentMarks(), [changed]);
+    await history('撤销');
+    await checkHighlight(reviewing, 'yellow');
+    assert.deepEqual(await currentMarks(), marks);
+    await history('重做'); await history('重做');
+    assert.deepEqual(await currentMarks(), []);
+    assert.equal(await highlight(reviewing).count(), 0);
+    await reading(reviewing, 'visible', 1, 1.25);
+    assert.deepEqual(await reviewing.evaluate(() => { editor.dispose(); return opened; }), []);
+    await reviewing.close();
+    report.passed.push('Reopening, recoloring, editing, deleting, undoing and redoing highlights preserve reading position and never launch a PDF viewer');
+
+    // Keep an open annotation bound to its original page while another
+    // window changes reading progress. Never overwrite a concurrent edit.
+    const concurrent = await openBoard('pdf-annotation', true, 400, annotated);
+    await reading(concurrent, 'visible', 1, 1.25);
+    await pdfTool(concurrent, 'annotate');
+    await action(concurrent, '编辑');
+    const input = dialog(concurrent).getByLabel('批注内容');
+    await input.fill('评语草稿');
+    const advanced = structuredClone(annotated);
+    advanced.nodes[0].pdfProgress = {page:2, scale:1.5};
+    await concurrent.evaluate(next => editor.setScene(next), advanced);
+    assert.equal(await input.inputValue(), '评语草稿');
+    await action(concurrent, '保存批注');
+    await reading(concurrent, 'visible', 2, 1.5);
+    const updated = await concurrent.evaluate(() => edits.at(-1));
+    assert.deepEqual(updated.nodes[0].pdfAnnotations, [{...marks[0], note:'评语草稿'}]);
+    assert.deepEqual(updated.nodes[0].pdfProgress, advanced.nodes[0].pdfProgress);
+    await pdfTool(concurrent, 'annotate');
+    await action(concurrent, '编辑');
+    await input.fill('保留本地输入');
+    updated.nodes[0].pdfAnnotations[0].note = '其他窗口';
+    await concurrent.evaluate(next => editor.setScene(next), updated);
+    await action(concurrent, '保存批注');
+    assert.match(await dialog(concurrent).locator('.scv-feature-status').textContent(), /批注已更新/);
+    assert.equal(await input.inputValue(), '保留本地输入');
+    assert.equal(await concurrent.evaluate(() => edits.length), 1);
+    await action(concurrent, '取消');
+    await pdfTool(concurrent, 'annotate');
+    await action(concurrent, '定位');
+    await reading(concurrent, 'visible', 1, 1.5);
+    await checkHighlight(concurrent, 'yellow');
+    await concurrent.evaluate(() => editor.dispose());
+    await concurrent.close();
+    report.passed.push('An annotation draft survives remote progress changes and does not overwrite a concurrent note');
     await page.evaluate(() => {
       const target = document.createElement('div'); target.id = 'oversize'; target.className = 'card scv-pdf-holder';
       document.getElementById('root').prepend(target); window.hugeAbort = new AbortController();
