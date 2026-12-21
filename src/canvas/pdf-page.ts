@@ -165,6 +165,7 @@ export function rangeCache(signal: AbortSignal) {
 export interface PdfPageView {
   canvas: HTMLCanvasElement;
   textLayer: HTMLElement;
+  pageNumber: number;
   pages: number;
   width: number;
   height: number;
@@ -246,8 +247,10 @@ export async function renderPage(url: string, number: number, cache: ReturnType<
     const finish = async () => {
       const document = await task!.promise;
       requestSignal.throwIfAborted();
-      if (!Number.isSafeInteger(document.numPages) || !Number.isSafeInteger(number) || number < 1 || number > document.numPages) throw new Error('PDF 页码超出范围');
-      page = await document.getPage(number); requestSignal.throwIfAborted();
+      if (!Number.isSafeInteger(document.numPages) || document.numPages < 1 || !Number.isSafeInteger(number) || number < 1) throw new Error('PDF 页码超出范围');
+      // An attachment may have fewer pages than when this card was last read.
+      const pageNumber = Math.min(number, document.numPages);
+      page = await document.getPage(pageNumber); requestSignal.throwIfAborted();
       const full = page.getViewport({ scale: 1 });
       const { width, height } = full;
       if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) throw new Error('PDF 页面尺寸无效');
@@ -272,7 +275,7 @@ export async function renderPage(url: string, number: number, cache: ReturnType<
       render = page.render({ canvas, canvasContext: context, viewport, transform, background: '#fff' });
       await Promise.all([render.promise, text.render()]);
       requestSignal.throwIfAborted();
-      return { canvas, textLayer, pages: document.numPages, width, height };
+      return { canvas, textLayer, pageNumber, pages: document.numPages, width, height };
     };
     const result = await abortable(Promise.race([finish(), rangeFailure]), requestSignal);
     requestSignal.throwIfAborted();

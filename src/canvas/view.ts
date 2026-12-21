@@ -506,6 +506,7 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
     }
     const media = item.mediaType || (/\.(png|jpe?g|gif|webp|svg|avif)(?:[?#]|$)/i.test(raw) ? 'image' : /\.(mp4|webm|mov)(?:[?#]|$)/i.test(raw) ? 'video' : /\.(mp3|wav|ogg|m4a)(?:[?#]|$)/i.test(raw) ? 'audio' : 'file');
     if (pdf && url.startsWith('/assets/')) {
+      const identity = scene && { boardId: scene.id, nodeId: item.id };
       target.setAttribute('aria-busy', 'true');
       let preview: ReturnType<typeof mountPdfCardPreview> | undefined;
       const check = async () => {
@@ -537,7 +538,7 @@ export function createCanvasView(options: CanvasViewOptions): CanvasView {
         view.openPdf = open;
         if (state === 'available') {
           const thumbnail = el('div', 'scv-pdf-holder'); target.append(thumbnail);
-          preview = mountPdfCardPreview(thumbnail, url, signal, open);
+          preview = mountPdfCardPreview(thumbnail, url, signal, open, identity);
         } else {
           const retryOpen = btn('暂时无法确认附件，点击打开');
           retryOpen.addEventListener('click', open, { signal }); target.append(retryOpen);

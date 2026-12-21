@@ -55,7 +55,7 @@ function pdfFixture(paddingBytes = 0) {
         assert.ok(file.startsWith(pdfRoot + path.sep), 'Static resource escaped PDF root');
         return route.fulfill({ status: 200, contentType: file.endsWith('.mjs') ? 'application/javascript' : 'application/octet-stream', body: await fs.readFile(file) });
       }
-      if (url.pathname === '/assets/large.pdf') {
+      if (url.pathname === '/assets/large.pdf' || url.pathname === '/assets/replaced.pdf') {
         const range = /^bytes=(\d+)-(\d+)$/.exec(route.request().headers().range || '');
         assert.ok(range, 'PDF previews must not request an entire document');
         const begin = +range[1], end = Math.min(+range[2] + 1, fixture.length);
@@ -73,7 +73,8 @@ function pdfFixture(paddingBytes = 0) {
       window.previewAbort = new AbortController();
       const target = document.createElement('div'); target.id = 'preview'; target.className = 'card scv-pdf-holder';
       document.getElementById('root').append(target);
-      PdfCardPreview.mountPdfCardPreview(target, '/assets/large.pdf', previewAbort.signal);
+      window.cardId = { boardId:'range-reader', nodeId:'test' };
+      PdfCardPreview.mountPdfCardPreview(target, '/assets/large.pdf', previewAbort.signal, undefined, cardId);
     });
     const firstCanvas = page.locator('#preview canvas.scv-pdf-page');
     await firstCanvas.waitFor({ timeout: 25000 });
@@ -122,9 +123,34 @@ function pdfFixture(paddingBytes = 0) {
     await retry.waitFor({ timeout: 5000 });
     await displayed(2);
     await page.evaluate(() => { window.Worker = window.savedWorker; delete window.savedWorker; });
+    const restoreOffscreen = async () => page.evaluate(async () => {
+      const target = document.createElement('div');
+      const controller = new AbortController();
+      const reader = PdfCardPreview.mountPdfCardPreview(target, '/assets/large.pdf', controller.signal, undefined, cardId);
+      const before = reader.page();
+      await reader.prepareExport();
+      const result = [before, reader.page(), target.querySelector('canvas').dataset.page, target.querySelector('.scv-pdf-preview').dataset.zoom];
+      controller.abort();
+      return result;
+    });
+    assert.deepEqual(await restoreOffscreen(), [2, 2, '2', '1'], 'Failed turn must not change the saved page for offscreen export');
     await retry.click(); await displayed(1);
     assert.equal(await retry.count(), 0);
-    report.passed.push('A failed turn keeps the last page visible and retry renders the intended page');
+    assert.deepEqual(await restoreOffscreen(), [1, 1, '1', '1']);
+    report.passed.push('Failed turns retain the last readable page for offscreen export and a successful retry saves the new page');
+    await page.locator('#preview .scv-pdf-zoom-in').click();
+    await page.evaluate(() => {
+      const key = Object.keys(localStorage).find(name => name.includes('range-reader'));
+      localStorage.setItem(key, JSON.stringify({page: 42, scale: 1.25}));
+    });
+    assert.deepEqual(await restoreOffscreen(), [42, 3, '3', '1.25']);
+    await page.evaluate(() => {
+      const key = Object.keys(localStorage).find(name => name.includes('range-reader'));
+      localStorage.setItem(key, '{');
+    });
+    assert.deepEqual(await restoreOffscreen(), [1, 1, '1', '1']);
+    await page.locator('#preview .scv-pdf-fit').click();
+    report.passed.push('A shortened PDF loads its last page at the remembered zoom and damaged preferences fall back to fit on page one');
     await page.evaluate(() => {
       const target = document.createElement('div'); target.id = 'offscreen'; target.className = 'card scv-pdf-holder'; target.style.marginTop = '3000px';
       document.getElementById('root').append(target);
@@ -146,28 +172,35 @@ function pdfFixture(paddingBytes = 0) {
     assert.deepEqual(offscreenExport, {before: 0, rendered: pixels.width, page: 1});
     report.passed.push('Export renders the first page of an unvisited offscreen PDF');
     // Exercise the real canvas UI with a visible page 2 and an offscreen, never viewed page 1.
-    const board = await context.newPage();
-    board.on('pageerror', error => report.errors.push(error.message));
     const viewBundle = await build({entryPoints:[path.join(root, 'src/canvas/view.ts')], bundle:true, write:false,
       format:'iife', globalName:'Cards', platform:'browser', external:['@electron/remote'], target:'es2022'});
-    await board.goto(base + '/');
-    await board.addStyleTag({path: path.join(root, 'src/canvas/styles.css')});
-    await board.addScriptTag({content:viewBundle.outputFiles[0].text});
-    await board.evaluate(() => {
-      const element = document.getElementById('root'); element.style.height = '760px'; element.className = 'scv-inline';
+    const mountBoard = ({boardId, inline, spacing}) => {
+      const element = document.getElementById('root'); element.style.height = '760px';
+      element.classList.toggle('scv-inline', inline);
       const noop = () => {};
       window.opened = []; window.edits = [];
-      window.editor = Cards.createCanvasView({element, inline:true, onChange:scene => edits.push(scene), onOpenDocument:noop,
+      window.editor = Cards.createCanvasView({element, inline, onChange:scene => edits.push(scene), onOpenDocument:noop,
         onAddDocument:noop, onImportChildren:noop, onChooseBoard:noop, onNewBoard:noop, onRenameBoard:noop,
         onSave:noop, onReload:noop, onSaveCopy:noop, onRefresh:noop, onDrop:noop, renderPreview:()=>noop,
         onOpenPdf:async (file, page) => { opened.push({file, page}); }});
-      editor.setScene({version:1, id:'pdf-export', title:'PDF 预览', revision:null, updatedAt:Date.now(),
+      window.showBoard = (id, file = 'assets/large.pdf') => editor.setScene({version:1, id, title:'PDF 预览', revision:null, updatedAt:Date.now(),
         viewport:{x:20,y:15,zoom:1}, edges:[], nodes:['visible','later'].map((id, i) => ({
-          id, kind:'file', file:'assets/large.pdf', name:'色块示例.pdf', mediaType:'pdf', color:'neutral',
-          x: i * 1500, y:0, width:360, height:340,
+          id, kind:'file', file, name:'色块示例.pdf', mediaType:'pdf', color:'neutral',
+          x: i * spacing, y:0, width:360, height:340,
         }))});
+      showBoard(boardId);
       editor.setStatus('');
-    });
+    };
+    async function openBoard(boardId, inline, spacing) {
+      const tab = await context.newPage();
+      tab.on('pageerror', error => report.errors.push(error.message));
+      await tab.goto(base + '/');
+      await tab.addStyleTag({path: path.join(root, 'src/canvas/styles.css')});
+      await tab.addScriptTag({content:viewBundle.outputFiles[0].text});
+      await tab.evaluate(mountBoard, {boardId, inline, spacing});
+      return tab;
+    }
+    const board = await openBoard('pdf-export', true, 1500);
     const visible = board.locator('[data-scv-node-id="visible"]');
     const later = board.locator('[data-scv-node-id="later"]');
     const preview = visible.locator('.scv-pdf-preview');
@@ -334,6 +367,45 @@ function pdfFixture(paddingBytes = 0) {
     await board.evaluate(() => editor.dispose());
     await board.close();
     report.passed.push('PNG preserves the displayed second page and the first page of the offscreen card without opening another attachment');
+
+    // A new tab shares persistent storage but neither the old JS runtime nor its sessionStorage.
+    const card = (tab, id) => tab.locator('[data-scv-node-id="' + id + '"]');
+    async function reading(tab, id, number, scale) {
+      const reader = card(tab, id).locator('.scv-pdf-preview');
+      await reader.locator('canvas.scv-pdf-page').waitFor({timeout:15000});
+      assert.equal(await reader.locator('canvas').getAttribute('data-page'), String(number));
+      assert.equal(await reader.getAttribute('data-zoom'), String(scale));
+    }
+    const first = await openBoard('pdf-resume', true, 400);
+    for (const [id, number, scale] of [['visible', 2, 1.25], ['later', 3, 1.5]]) {
+      await reading(first, id, 1, 1);
+      const node = card(first, id);
+      await node.locator('.scv-pdf-preview').hover();
+      for (let n = 2; n <= number; n++) {
+        await node.locator('.scv-pdf-next').click();
+        await node.locator('canvas[data-page="' + n + '"]').waitFor({timeout:15000});
+        await node.locator('.scv-pdf-zoom-in').click();
+      }
+      await reading(first, id, number, scale);
+    }
+    assert.equal(await first.evaluate(() => { editor.dispose(); return edits.length + opened.length; }), 0);
+    await first.close();
+    const restored = await openBoard('pdf-resume', false, 400);
+    await reading(restored, 'visible', 2, 1.25);
+    await reading(restored, 'later', 3, 1.5);
+    await card(restored, 'visible').locator('.scv-pdf-preview').hover();
+    await card(restored, 'visible').locator('.scv-pdf-fit').click();
+    await restored.evaluate(() => showBoard('pdf-other'));
+    await reading(restored, 'visible', 1, 1);
+    await reading(restored, 'later', 1, 1);
+    await restored.evaluate(() => showBoard('pdf-resume'));
+    await reading(restored, 'visible', 2, 1);
+    await reading(restored, 'later', 3, 1.5);
+    await restored.evaluate(() => showBoard('pdf-resume', 'assets/replaced.pdf'));
+    await reading(restored, 'later', 1, 1);
+    assert.equal(await restored.evaluate(() => { editor.dispose(); return edits.length + opened.length; }), 0);
+    await restored.close();
+    report.passed.push('Two cards of one PDF restore independent pages and zoom across inline and standalone views, isolated by board and attachment without scene edits');
     await page.evaluate(() => {
       const target = document.createElement('div'); target.id = 'oversize'; target.className = 'card scv-pdf-holder';
       document.getElementById('root').prepend(target); window.hugeAbort = new AbortController();
